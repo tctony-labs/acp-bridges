@@ -1,6 +1,6 @@
 {
   "name": "@tctony/agy-acp",
-  "version": "0.1.0-rc.2",
+  "version": "0.1.0",
   "description": "ACP adapter for the Antigravity Shared Server",
   "type": "module",
   "repository": {
