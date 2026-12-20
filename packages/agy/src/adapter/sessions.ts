@@ -1,0 +1,346 @@
+import { randomUUID } from 'node:crypto'
+import { setImmediate as yieldToClient, setTimeout as delay } from 'node:timers/promises'
+import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { Push } from '@tctony/acp-core/push'
+import type { Wire } from '../shared-server/connect'
+import type { SharedServer } from '../shared-server/discovery'
+import { buildModelCatalog } from './config'
+import { createStepTracker } from './steps'
+import { buildInteractionReply, buildInteractionRequest } from './interactions'
+import { promptBlocksToMessage } from './turns'
+import { readQuota } from './usage'
+
+type Interaction = { index: number; step: Wire; key: string }
+type Prompt = {
+  finish: (result: Response) => void
+  started: boolean
+  cancelled: boolean
+}
+
+export class Session {
+  private lifetime = new AbortController()
+  private push: Push
+  private pending = new Map<string, number>()
+  private tracker = createStepTracker()
+  private trajectory = ''
+  private length = 0
+  private running = false
+  private cancelling = false
+  private local?: Prompt
+  private own = new Set<string>()
+  private usage?: { used: number; size: number }
+  private selection
+
+  constructor(
+    readonly id: string,
+    private client: Connection,
+    private server: SharedServer,
+    private catalog: ReturnType<typeof buildModelCatalog>,
+    mode: string,
+    private forms: boolean
+  ) {
+    this.push = new Push(client, id)
+    this.selection = { ...catalog.resolveInitialSelection(), mode }
+  }
+
+  get options() {
+    return this.catalog.buildConfigOptions(this.selection)
+  }
+
+  get busy() {
+    return !!this.local
+  }
+
+  update(update: object) {
+    void this.client.notify('session/update', { sessionId: this.id, update })
+  }
+
+  configure(method: string, params: Wire) {
+    const option =
+      method === 'session/set_mode'
+        ? 'mode'
+        : method === 'session/set_model'
+          ? 'model'
+          : params.configId
+    const value =
+      method === 'session/set_mode'
+        ? params.modeId
+        : method === 'session/set_model'
+          ? params.modelId
+          : params.value
+    const current = this.selection
+    if (typeof value !== 'string') return failure(-32602, 'Expected a string value')
+    if (option === 'model') {
+      const resolved = this.catalog.resolveVariant(value, current.thoughtLevel)
+      if (!resolved) return failure(-32602, 'Unknown model ID: ' + value)
+      current.model = resolved.model
+      current.thoughtLevel = resolved.thoughtLevel
+    } else if (option === 'thought_level') {
+      const levels = this.catalog.grouped[current.model]?.supportedThinkingLevels
+      if (!levels?.some((level) => level.thinkingSuffix === value)) {
+        return failure(-32602, 'Invalid thought_level: ' + value)
+      }
+      current.thoughtLevel = value
+    } else if (option === 'mode') {
+      if (!['auto', 'accept-edits', 'plan'].includes(value)) {
+        return failure(-32602, 'Unknown mode: ' + value)
+      }
+      current.mode = value
+    } else {
+      return failure(-32602, 'Unknown config option: ' + option)
+    }
+    const configOptions = this.options
+    this.update({ sessionUpdate: 'config_option_update', configOptions })
+    return { result: { configOptions } }
+  }
+
+  private subscribe(fresh = false) {
+    return this.server.subscribe(
+      'StreamAgentStateUpdates',
+      {
+        conversationId: this.id,
+        subscriberId: 'acp-bridge-' + randomUUID(),
+        disableRehydration: fresh
+      },
+      this.lifetime.signal
+    )
+  }
+
+  async open(mode: 'new' | 'load' | 'resume', availableCommands: object[]) {
+    const stream = this.subscribe(mode === 'new')
+    const timer = setTimeout(() => this.lifetime.abort(), 5000)
+    try {
+      const { value } = await stream.next()
+      if (!value?.update) throw new Error('Missing conversation snapshot')
+      const { interactions, updates } = await this.apply(value.update, true, mode !== 'load')
+      for (const update of updates) this.update(update)
+      // History precedes the setup reply. Live requests only follow the reply.
+      setImmediate(() => {
+        if (this.lifetime.signal.aborted) return
+        this.update({ sessionUpdate: 'available_commands_update', availableCommands })
+        for (const interaction of interactions) this.ask(interaction)
+        if (this.running) this.push.append([], true)
+        void this.watch(stream)
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async watch(stream: AsyncGenerator<Wire>) {
+    const { signal } = this.lifetime
+    let backoff = 200
+    let snapshot = false
+    while (!signal.aborted) {
+      try {
+        for await (const message of stream) {
+          if (!message.update) continue
+          const { updates, interactions } = await this.apply(message.update, snapshot, false)
+          if (signal.aborted) return
+          snapshot = false
+          backoff = 200
+          // Agent Shell suppresses user chunks during session/prompt. Remote Control
+          // can insert a new user step before the server goes idle. Our own input
+          // was already filtered by clientMessageId in apply().
+          if (this.local) {
+            const split = updates.findIndex(u => u.sessionUpdate === 'user_message_chunk')
+            if (split >= 0) {
+              for (const update of updates.splice(0, split)) this.update(update)
+              this.finishPrompt(this.local)
+              // Let the prompt reply enter the ordered stdio queue before session/push.
+              await yieldToClient()
+              if (signal.aborted) return
+            }
+          }
+          if (this.local) {
+            for (const update of updates) this.update(update)
+          } else {
+            this.push.append(updates, this.running)
+          }
+          for (const interaction of interactions) this.ask(interaction)
+          if (this.local?.started && !this.running) {
+            this.finishPrompt(this.local)
+          }
+        }
+      } catch {
+        if (signal.aborted) return
+        console.error('agy-acp: subscription lost, reconnecting in %d ms', backoff)
+        await delay(backoff, undefined, { signal }).catch(() => {})
+        backoff = Math.min(backoff * 2, 3000)
+        stream = this.subscribe()
+        snapshot = true
+      }
+    }
+  }
+
+  private finishPrompt(prompt: Prompt) {
+    const stopReason = prompt.cancelled ? 'cancelled' : 'end_turn'
+    prompt.finish({ result: { stopReason } })
+    this.local = undefined
+  }
+
+  private async apply(update: Wire, snapshot: boolean, seedOnly: boolean) {
+    const trajectory = update.trajectoryId
+    if (trajectory && this.trajectory && this.trajectory !== trajectory) {
+      this.withdrawAll()
+      this.tracker = createStepTracker()
+      this.length = 0
+    }
+    if (trajectory) this.trajectory = trajectory
+    if (update.status) {
+      this.running = update.status !== 'CASCADE_RUN_STATUS_IDLE'
+      if (update.status === 'CASCADE_RUN_STATUS_CANCELING' && this.local) {
+        this.local.cancelled = true
+      }
+      if (!this.running) this.cancelling = false
+      if (this.running && this.local) this.local.started = true
+    }
+
+    const batch = update.mainTrajectoryUpdate?.stepsUpdate
+    const steps: Wire[] = batch?.steps ?? []
+    let entries = steps.map((step, i) => ({ step, index: Number(batch.indices?.[i] ?? i) }))
+    entries.sort((a, b) => a.index - b.index)
+    const total = batch?.totalLength ?? (entries.at(-1)?.index ?? -1) + 1
+    // A delta can update an old step and skip a new user step before the reply.
+    // Check the entire new range. Reconnect snapshots must cover the full history.
+    const offset = snapshot ? 0 : this.length
+    let next = offset
+    for (const { index } of entries) {
+      if (index === next) next++
+    }
+    if (next < total) {
+      const full = await this.server.call('GetCascadeTrajectorySteps', {
+        cascadeId: this.id,
+        stepOffset: offset,
+        disableRehydration: false
+      })
+      if (!Array.isArray(full.steps) || offset + full.steps.length < total) {
+        throw new Error('Incomplete conversation history')
+      }
+      entries = entries.filter(entry => entry.index < offset)
+      full.steps.forEach((step: Wire, i: number) => entries.push({ step, index: offset + i }))
+    }
+
+    const updates: Wire[] = []
+    const interactions: Interaction[] = []
+    const waiting = new Set<string>()
+    for (const { step, index } of entries) {
+      const messageId = step.userInput?.clientMessageId
+      const own = this.own.has(messageId)
+      if (this.local && (own || index >= this.length)) {
+        this.local.started = true
+        if (
+          ['CORTEX_STEP_STATUS_CANCELED', 'CORTEX_STEP_STATUS_INTERRUPTED'].includes(step.status)
+        ) {
+          this.local.cancelled = true
+        }
+      }
+      const diff = this.tracker.diffStep(index, step, own, seedOnly)
+      updates.push(...diff.updates)
+      if (diff.interactionResolved) this.withdraw(diff.interactionResolved.key)
+      if (diff.interactionNeeded) interactions.push(diff.interactionNeeded)
+      if (step.status === 'CORTEX_STEP_STATUS_WAITING') waiting.add(String(index))
+    }
+    if (snapshot && batch && total === entries.length) {
+      for (const key of this.pending.keys()) {
+        if (!waiting.has(key.split(':')[0])) this.withdraw(key)
+      }
+    }
+    this.length = Math.max(this.length, total)
+    const usage = this.tracker.diffUsage(update.contextWindowUsage)
+    if (usage) {
+      this.usage = usage
+      updates.push(usage)
+    }
+    return { updates, interactions }
+  }
+
+  private ask({ key, step, index }: Interaction) {
+    const request = buildInteractionRequest(this.id, step, index)
+    if (!request || (request.method === 'elicitation/create' && !this.forms)) return
+    const id = this.client.request(request.method, request.params, (response) => {
+      this.pending.delete(key)
+      if ('error' in response) return
+      const interaction = buildInteractionReply(
+        step,
+        index,
+        this.trajectory,
+        response.result as Wire
+      )
+      if (!interaction) {
+        console.error('agy-acp: invalid interaction reply ignored')
+        return
+      }
+      void this.server
+        .call('HandleCascadeUserInteraction', {
+          cascadeId: this.id,
+          interaction
+        })
+        .catch(() => console.error('agy-acp: interaction rejected or already resolved'))
+    })
+    this.pending.set(key, id)
+  }
+
+  private withdraw(key: string) {
+    const id = this.pending.get(key)
+    if (id === undefined) return
+    this.pending.delete(key)
+    this.client.withdraw(id)
+  }
+
+  private withdrawAll() {
+    for (const key of this.pending.keys()) this.withdraw(key)
+  }
+
+  async prompt(blocks: Wire[]): Promise<Response> {
+    if (this.local || this.running) return failure(-32000, 'Session busy')
+    if (!Array.isArray(blocks)) return failure(-32602, 'Empty prompt')
+    const { items, media, plainText } = promptBlocksToMessage(blocks)
+    if (!items.length && !media.length) return failure(-32602, 'Empty prompt')
+    if (plainText.trim() === '/usage') {
+      const text = await readQuota(this.server, this.usage)
+      this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+      return { result: { stopReason: 'end_turn' } }
+    }
+
+    const { model, thoughtLevel, mode } = this.selection
+    const variant = this.catalog.resolveVariant(model, thoughtLevel)
+    const plannerConfig: Wire = {}
+    if (variant?.protoModel) plannerConfig.requestedModel = { model: variant.protoModel }
+    if (mode === 'plan') plannerConfig.planExecuteConfig = {}
+
+    const clientMessageId = randomUUID()
+    this.own.add(clientMessageId)
+    const body: Wire = { cascadeId: this.id, items, clientMessageId }
+    if (media.length) body.media = media
+    if (Object.keys(plannerConfig).length) body.cascadeConfig = { plannerConfig }
+    return new Promise<Response>((finish, reject) => {
+      const prompt = { finish, started: false, cancelled: false }
+      this.local = prompt
+      void this.server.call('SendUserCascadeMessage', body, 30000).catch((error) => {
+        if (this.local === prompt) this.local = undefined
+        reject(error)
+      })
+    })
+  }
+
+  async cancel() {
+    if (this.cancelling || (!this.local && !this.running)) return
+    this.cancelling = true
+    if (this.local) this.local.cancelled = true
+    try {
+      await this.server.call('CancelCascadeInvocation', { cascadeId: this.id })
+    } catch {
+      this.cancelling = false
+      console.error('agy-acp: cancellation failed')
+    }
+  }
+
+  close() {
+    this.lifetime.abort()
+    this.withdrawAll()
+    this.push.close()
+    this.local?.finish({ result: { stopReason: 'cancelled' } })
+    this.local = undefined
+  }
+}

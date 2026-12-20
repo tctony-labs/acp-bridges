@@ -1,0 +1,48 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { fixture } = require('./harness/client.cjs')
+
+test('stdio handles malformed, split and adjacent frames without starting a server', async t => {
+  const { client, invocations } = await fixture(t, { startServer: false })
+  const a = client()
+  a.child.stdin.write('bad\nnull\n')
+  const bytes = Buffer.from('{"jsonrpc":"2.0","id":"测试","method":"session/list"}\n')
+  const cut = bytes.indexOf('测') + 1
+  a.child.stdin.write(bytes.subarray(0, cut))
+  a.child.stdin.write(bytes.subarray(cut))
+  assert.equal((await a.read()).error.code, -32700)
+  assert.equal((await a.read()).error.code, -32600)
+  const msg = await a.read()
+  assert.equal(msg.id, '测试')
+  assert.equal(msg.error.code, -32000)
+  assert.deepEqual(invocations(), [])
+})
+
+test('form ids are directional and distinguish strings and numbers', async t => {
+  const { client, server } = await fixture(t)
+  const a = client()
+  const { sessionId } = await a.open()
+  a.request(1, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'ask?' }] })
+  const { msg } = await a.readUntil(m => m.method === 'elicitation/create')
+  assert.equal(msg.id, 1)
+  a.send({ id: '1', result: { action: 'decline' } })
+  a.send({ id: 1, result: { action: 'accept', content: { question_0: 'b' } } })
+  const { msg: done } = await a.readUntil(m => m.id === 1)
+  assert.equal(done.result.stopReason, 'end_turn')
+  const replies = server.calls.filter(c => c.method === 'HandleCascadeUserInteraction')
+  assert.equal(replies.length, 1)
+  const answer = replies[0].body.interaction.askQuestion.responses[0]
+  assert.deepEqual(answer.selectedOptionIds, ['b'])
+})
+
+test('non-ACP flags are rejected before discovering or starting a server', async t => {
+  const { env, invocations } = await fixture(t, { startServer: false })
+  const path = require('node:path')
+  const { spawnSync } = require('node:child_process')
+  const bin = path.resolve(__dirname, '../packages/agy/dist/cli.js')
+  const result = spawnSync(bin, ['--dangerously-skip-permissions'], { env, encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /Usage: agy-acp/)
+  assert.deepEqual(invocations(), [])
+})

@@ -1,0 +1,21 @@
+{
+  "name": "@tctony/agy-acp",
+  "version": "0.1.0-rc.2",
+  "description": "ACP adapter for the Antigravity Shared Server",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tctony-labs/acp-bridges.git",
+    "directory": "packages/agy"
+  },
+  "bin": { "agy-acp": "./dist/cli.js" },
+  "files": ["dist/cli.js"],
+  "engines": { "node": ">=22.14.0" },
+  "publishConfig": { "access": "public" },
+  "scripts": {
+    "build": "node ../../scripts/build.mjs"
+  },
+  "devDependencies": {
+    "@tctony/acp-core": "workspace:*"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@tctony/acp-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./acp": "./src/acp/connection.ts",
+    "./push": "./src/acp/push.ts",
+    "./stdio": "./src/transport/stdio.ts"
+  }
+}

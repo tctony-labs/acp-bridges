@@ -1,0 +1,254 @@
+import { isAbsolute, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { RpcError, type Wire } from '../shared-server/connect'
+import { SharedServer } from '../shared-server/discovery'
+import { buildModelCatalog, presetToMode } from './config'
+import { Session } from './sessions'
+import { uriToPath } from './tools'
+
+export class Adapter {
+  private server = new SharedServer()
+  private sessions = new Map<string, Session>()
+  private loading = new Set<string>()
+  private summaries?: Promise<Map<string, Wire>>
+  private forms = false
+  private catalog = buildModelCatalog({}, {})
+  private mode = 'accept-edits'
+  private commands = [{ name: 'usage', description: 'Show account quota and context usage' }]
+  private initialized = false
+  private lifetime = new AbortController()
+
+  constructor(private client: Connection) {}
+
+  private async initialize(params: Wire) {
+    const endpoint = await this.server.ready()
+    await this.server.call('GetUserStatus')
+    const optional = (method: string) =>
+      this.server.call(method).catch((): Wire => {
+        console.error('agy-acp: optional metadata unavailable for %s', method)
+        return {}
+      })
+    const [models, permissions, skills] = await Promise.all([
+      optional('GetAvailableModels'),
+      optional('GetPermissionSettings'),
+      optional('GetAllSkills')
+    ])
+    this.catalog = buildModelCatalog(models, this.server.settings)
+    this.mode = presetToMode(permissions.globalPreset)
+    this.commands.length = 1
+    for (const skill of skills.skills ?? []) {
+      if (skill.name && skill.name !== 'usage') {
+        const description = (skill.description || '').split('\n')[0].slice(0, 120)
+        this.commands.push({ name: skill.name, description })
+      }
+    }
+    this.forms = Boolean(params.clientCapabilities?.elicitation?.form)
+    this.initialized = true
+    return {
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'agy-shared-server', version: endpoint.version || '1.6.1' },
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, embeddedContext: true },
+          sessionCapabilities: { list: {}, resume: {}, fork: {}, title: {} }
+        },
+        authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
+      }
+    }
+  }
+
+  private subscribeSummaries() {
+    const summaries = new Map<string, Wire>()
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, this.lifetime.signal])
+    return new Promise<Map<string, Wire>>((ready, reject) => {
+      let quiet: NodeJS.Timeout
+      let initial = true
+      const deadline = setTimeout(() => controller.abort(), 5000)
+      const read = async () => {
+        const feed = this.server.subscribe('JetboxSubscribeToSummaries', {}, signal)
+        for await (const message of feed) {
+          if (message.listingPermissionDenied) throw new Error('Conversation listing denied')
+          for (const id of Object.keys(message.updates ?? {})) {
+            const entry = message.updates[id]
+            if (entry?.stepCount > 0 && !entry.trajectoryMetadata?.parentConversationId) {
+              summaries.set(id, entry)
+            } else {
+              summaries.delete(id)
+            }
+          }
+          for (const id of message.deletes ?? []) summaries.delete(id)
+          if (!initial) continue
+          // The initial snapshot can span several batches with no explicit end marker.
+          clearTimeout(quiet)
+          quiet = setTimeout(() => {
+            initial = false
+            clearTimeout(deadline)
+            ready(summaries)
+          }, 150)
+        }
+      }
+      void read().catch((error) => {
+        clearTimeout(deadline)
+        clearTimeout(quiet)
+        this.summaries = undefined
+        reject(error)
+      })
+    })
+  }
+
+  private async list(cwd: unknown) {
+    if (cwd !== undefined && (typeof cwd !== 'string' || !isAbsolute(cwd))) {
+      return failure(-32602, 'Invalid cwd parameter')
+    }
+    const summaries = await (this.summaries ??= this.subscribeSummaries())
+    const sessions = []
+    for (const [sessionId, entry] of summaries) {
+      const workspaces = entry.workspaces || entry.trajectoryMetadata?.workspaces || []
+      const paths = workspaces
+        .map((workspace: Wire) => uriToPath(workspace.workspaceFolderAbsoluteUri))
+        .filter(Boolean)
+        .map((dir: string) => resolve(dir))
+      if (cwd && !paths.includes(resolve(cwd))) continue
+      sessions.push({
+        sessionId,
+        cwd: paths[0] || '',
+        title: entry.annotations?.title || entry.summary || undefined,
+        updatedAt: entry.lastModifiedTime || entry.createdTime || undefined
+      })
+    }
+    sessions.sort((a, b) => String(b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+    return { result: { sessions } }
+  }
+
+  private async setup(method: string, params: Wire) {
+    let id = params.sessionId
+    const create = method === 'session/new'
+    const fork = method === 'session/fork'
+    if (create) {
+      const started = await this.server.call(
+        'StartCascade',
+        {
+          workspaceUris: [pathToFileURL(resolve(params.cwd || process.cwd())).href],
+          source: 'CORTEX_TRAJECTORY_SOURCE_CLI'
+        },
+        10000
+      )
+      id = started.cascadeId
+      if (!id) return failure(-32000, 'StartCascade did not return cascadeId')
+    } else {
+      const meta = await this.server.call('GetConversationMetadata', { conversationId: id })
+      if (fork) {
+        const workspaces: Wire[] = meta.metadata?.workspaces || []
+        const uris = workspaces.map((w) => w.workspaceFolderAbsoluteUri).filter(Boolean)
+        if (!uris.length && params.cwd) uris.push(pathToFileURL(resolve(params.cwd)).href)
+        const result = await this.server.call(
+          'ForkConversation',
+          {
+            sourceCascadeId: id,
+            forkAtStepIndex: Math.max(0, Number(meta.numSteps || 0) - 1),
+            ...(uris.length && { sourceWorkspaceUris: uris })
+          },
+          10000
+        )
+        id = result.newCascadeId
+        if (!id) return failure(-32000, 'ForkConversation did not return newCascadeId')
+      }
+    }
+    const session = new Session(
+      id,
+      this.client,
+      this.server,
+      this.catalog,
+      this.mode,
+      this.forms
+    )
+    try {
+      const mode = create ? 'new' : method === 'session/load' ? 'load' : 'resume'
+      await session.open(mode, this.commands)
+    } catch (error) {
+      session.close()
+      throw error
+    }
+    this.sessions.get(id)?.close()
+    this.sessions.set(id, session)
+    const configOptions = session.options
+    return { result: create || fork ? { sessionId: id, configOptions } : { configOptions } }
+  }
+
+  async call(method: string, params: Wire): Promise<Response> {
+    try {
+      if (method === 'initialize') return await this.initialize(params)
+      if (!this.initialized) return failure(-32000, 'Initialize first')
+      if (method === 'authenticate') {
+        return params.methodId === 'oauth-personal'
+          ? { result: {} }
+          : failure(-32602, 'Unsupported authentication method')
+      }
+
+      const id = params.sessionId
+      if (method === 'session/list' || method === 'session/new') {
+        if (id !== undefined) return failure(-32602, 'Invalid request')
+        if (method === 'session/list') return await this.list(params.cwd)
+        return await this.setup(method, params)
+      }
+      if (typeof id !== 'string' || !id) return failure(-32602, 'Missing sessionId')
+      if (method === 'session/fork') return await this.setup(method, params)
+      const session = this.sessions.get(id)
+      if (this.loading.has(id)) return failure(-32000, 'Session busy')
+      if (method === 'session/load' || method === 'session/resume') {
+        if (session?.busy) return failure(-32000, 'Session busy')
+        this.loading.add(id)
+        try {
+          return await this.setup(method, params)
+        } finally {
+          this.loading.delete(id)
+        }
+      }
+      if (!session) return failure(-32000, 'Session unavailable')
+      switch (method) {
+        case 'session/prompt':
+          return await session.prompt(params.prompt)
+        case 'session/cancel':
+          await session.cancel()
+          return { result: {} }
+        case 'session/close':
+          session.close()
+          this.sessions.delete(id)
+          return { result: {} }
+        case 'session/set_config_option':
+        case 'session/set_mode':
+        case 'session/set_model':
+          return session.configure(method, params)
+        case 'session/set_title': {
+          const title = typeof params.title === 'string' && params.title.trim()
+          if (!title) return failure(-32602, 'Missing sessionId or title')
+          await this.server.call('UpdateConversationAnnotations', {
+            cascadeId: id,
+            annotations: { title },
+            mergeAnnotations: true
+          })
+          session.update({ sessionUpdate: 'session_info_update', title })
+          return { result: { title } }
+        }
+        default:
+          return failure(-32601, 'Unsupported method: ' + method)
+      }
+    } catch (error) {
+      if (error instanceof RpcError && error.code === 'not_found') {
+        return failure(-32002, 'Session not found')
+      }
+      console.error('agy-acp: request failed (%s)', error instanceof RpcError ? 'RPC' : 'local')
+      if (error instanceof SyntaxError) return failure(-32000, 'Invalid server response')
+      return failure(-32000, error instanceof Error ? error.message : 'Shared server error')
+    }
+  }
+
+  close() {
+    this.lifetime.abort()
+    for (const session of this.sessions.values()) session.close()
+    this.server.close()
+  }
+}
