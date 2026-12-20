@@ -1,6 +1,12 @@
 import { build } from 'esbuild'
 import { chmod } from 'node:fs/promises'
 
+// Bundled ws loads Node built-ins through CommonJS.
+const banner = ['#!/usr/bin/env node']
+if (process.env.npm_package_name === '@tctony/codex-acp') {
+  banner.push("import { createRequire } from 'node:module'")
+  banner.push('const require = createRequire(import.meta.url)')
+}
 const outfile = 'dist/cli.js'
 await build({
   entryPoints: ['src/cli.ts'],
@@ -8,7 +14,7 @@ await build({
   target: 'node22',
   format: 'esm',
   bundle: true,
-  banner: { js: '#!/usr/bin/env node' },
+  banner: { js: banner.join('\n') },
   outfile
 })
 await chmod(outfile, 0o755)

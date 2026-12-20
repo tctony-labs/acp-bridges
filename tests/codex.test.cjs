@@ -1,0 +1,372 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { fixture, initialize, threadId, turn, ended, user, agent } = require('./harness/codex.cjs')
+
+const sessionId = threadId
+const updates = a => a.frames.filter(f => f.params?.update).map(f => f.params.update)
+const next = (a, method) => a.frames.filter(f => f.method === method)
+const text = (a, type) => updates(a).filter(u => u.sessionUpdate === type)
+  .map(u => u.content.text)
+const queries = a => text(a, 'user_message_chunk')
+const prompt = { sessionId, prompt: [{ type: 'text', text: 'Question' }] }
+
+async function open(t, version = 1, options) {
+  const a = await fixture(t, options)
+  const init = await a.request('initialize', initialize(version))
+  assert.equal(init.result?.protocolVersion, version, JSON.stringify(init))
+  await a.wait(() => a.frames.find(f => f.method === 'auth/status_update'))
+  const reply = await a.request('session/new', { cwd: a.home, mcpServers: [] })
+  assert.equal(reply.result?.sessionId, sessionId, JSON.stringify(reply))
+  return a
+}
+
+for (const version of [1, 2]) {
+  test('Codex v' + version + ' compares setup and external turn against 2.13.0', async t => {
+    const a = await fixture(t)
+    const { frames } = require('./fixtures/codex-v' + version + '.json')
+    const result = id => frames.find(f => f.id === id).result
+    const init = await a.request('initialize', initialize(version))
+    assert.equal(init.result.protocolVersion, version)
+    assert.deepEqual(init.result.authMethods, result(101).authMethods)
+    assert.deepEqual(init.result._meta, result(101)._meta)
+    await a.wait(() => a.frames.some(f => f.method === 'auth/status_update'))
+    assert.deepEqual(a.frames.slice(1), frames.slice(1, 3))
+    assert.deepEqual(await a.request('no/such'), frames.find(f => f.id === 102))
+    assert.deepEqual((await a.request('auth/status')).result, result(103))
+    const setup = await a.request('session/new', { cwd: a.home, mcpServers: [] })
+    const { availableCommands, ...expected } = result(104)
+    assert.deepEqual(setup.result, expected)
+    const list = await a.request('session/list', { cwd: a.home })
+    const normalized = JSON.parse(JSON.stringify(list.result).replaceAll(a.home, '/work'))
+    assert.deepEqual(normalized, result(105))
+    assert.equal(frames.some(f => f.params?.update?.sessionUpdate === 'user_message_chunk'), false)
+
+    const start = a.frames.length
+    a.notify('turn/started', { turn })
+    a.notify('item/started', { item: user })
+    // Do not send completion or any assistant event until the user message has arrived.
+    await a.wait(() => queries(a).length)
+    assert.deepEqual(queries(a), ['Question'])
+    if (version === 1) assert.equal(a.frames[start].method, 'session/push')
+    else assert.equal(next(a, 'session/push').length, 0)
+    a.notify('item/completed', { item: user })
+    a.notify('item/agentMessage/delta', { itemId: agent.id, delta: 'Re' })
+    a.notify('item/completed', { item: agent })
+    a.notify('turn/completed', { turn: ended })
+    await a.wait(() => updates(a).some(u => version === 1
+      ? u.sessionUpdate === 'session_push_end' : u.state === 'idle'))
+    assert.deepEqual(queries(a), ['Question'])
+    assert.equal(text(a, 'agent_message_chunk').join(''), 'Reply')
+    if (version === 1) {
+      assert.deepEqual(updates(a).map(u => u.sessionUpdate), [
+        'user_message_chunk', 'agent_message_chunk', 'agent_message_chunk', 'session_push_end'
+      ])
+      a.send({ id: a.frames[start].id, result: {} })
+    } else {
+      assert.deepEqual(updates(a).filter(u => u.state).map(u => u.state), ['running', 'idle'])
+    }
+  })
+}
+
+test('Agent Shell loads history with an appended system prompt', async t => {
+  const a = await fixture(t)
+  await a.request('initialize', initialize(1))
+  const systemPrompt = { mode: 'append', content: [{ type: 'text', text: 'Editor context' }] }
+  const resume = a.results['thread/resume']
+  a.results['thread/resume'] = ({ id, params }, rpc) => {
+    if (typeof params.developerInstructions !== 'string') {
+      return rpc({ id, error: { code: -32600, message: 'invalid type: map, expected a string' } })
+    }
+    rpc({ id, result: resume })
+  }
+  const load = await a.request('session/load', { sessionId, cwd: a.home, mcpServers: [],
+    systemPrompt })
+  assert.ok(load.result, JSON.stringify(load.error))
+  const request = a.backend.find(f => f.method === 'thread/resume')
+  assert.equal(request.params.developerInstructions, 'Editor context')
+  assert.deepEqual(queries(a), ['Question'])
+  assert.deepEqual(text(a, 'agent_message_chunk'), ['Reply'])
+  assert.ok(!a.backend.some(f => ['thread/start', 'turn/interrupt'].includes(f.method)))
+})
+
+test('Codex preserves configured instructions before appended ACP text blocks', async t => {
+  const a = await fixture(t)
+  await a.request('initialize', initialize(2))
+  a.results['config/read'].config.developer_instructions = 'Project'
+  a.results['thread/fork'] = a.results['thread/start']
+  const content = ['Editor', 'Context'].map(text => ({ type: 'text', text }))
+  const systemPrompt = { mode: 'append', content }
+  for (const method of ['new', 'resume', 'fork']) {
+    const result = await a.request('session/' + method, { sessionId, cwd: a.home, systemPrompt })
+    assert.ok(result.result)
+    const rpc = method === 'new' ? 'thread/start' : 'thread/' + method
+    const request = a.backend.find(f => f.method === rpc)
+    assert.equal(request.params.developerInstructions, 'Project\n\nEditor\n\nContext')
+  }
+})
+
+test('Codex rejects invalid system prompts before opening a thread', async t => {
+  const a = await fixture(t)
+  await a.request('initialize', initialize(1))
+  for (const systemPrompt of [
+    'raw', { mode: 'replace', content: [{ type: 'text', text: 'a' }] },
+    { mode: 'append', content: [] }, { mode: 'append', content: [null] },
+    { mode: 'append', content: [{ type: 'image' }] },
+    { mode: 'append', content: [{ type: 'text', text: 1 }] }
+  ]) {
+    const reply = await a.request('session/load', { sessionId, cwd: a.home, systemPrompt })
+    assert.equal(reply.error?.code, -32602)
+  }
+  assert.ok(!a.backend.some(f => f.method === 'thread/resume'))
+})
+
+test('external completed-only user message survives Busy and remains distinct by ID', async t => {
+  const a = await open(t)
+  a.notify('turn/started', { turn })
+  const push = await a.wait(() => next(a, 'session/push')[0])
+  a.send({ id: push.id, error: { code: -32000, message: 'Busy' } })
+  a.notify('item/completed', { item: user })
+  a.notify('item/completed', { item: { ...user, id: 'input2' } })
+  a.notify('turn/completed', { turn: ended })
+  const retry = await a.wait(() => next(a, 'session/push')[1])
+  assert.notEqual(push.id, retry.id)
+  await a.wait(() => a.frames.at(-1)?.params?.update?.sessionUpdate === 'session_push_end')
+  const retried = a.frames.slice(a.frames.indexOf(retry) + 1)
+  assert.deepEqual(retried.map(f => f.params.update.content?.text),
+    ['Question', 'Question', undefined])
+})
+
+test('suppress only our submitted item and interrupt only on explicit cancellation', async t => {
+  const a = await open(t)
+  const response = a.request('session/prompt', prompt)
+  const start = await a.wait(() => a.backend.find(f => f.method === 'turn/start'))
+  const item = { ...user, clientId: start.params.clientUserMessageId }
+  a.notify('turn/started', { turn })
+  a.notify('item/started', { item })
+  a.notify('item/completed', { item })
+  a.send({ method: 'session/cancel', params: { sessionId } })
+  a.send({ method: 'session/cancel', params: { sessionId } })
+  await a.wait(() => a.backend.some(f => f.method === 'turn/interrupt'))
+  a.notify('turn/completed', { turn: { ...ended, status: 'interrupted' } })
+  assert.equal((await response).result.stopReason, 'cancelled')
+  assert.deepEqual(queries(a), [])
+  assert.equal(a.backend.filter(f => f.method === 'turn/interrupt').length, 1)
+})
+
+test('EOF detaches a running session without interrupting it', async t => {
+  const a = await open(t)
+  a.send({ id: 20, method: 'session/prompt', params: prompt })
+  await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+  a.child.stdin.end()
+  assert.equal((await a.done)[0], 0)
+  assert.ok(!a.backend.some(f => f.method === 'turn/interrupt'))
+})
+
+function question(id) {
+  return { id, type: 'agentMessage', delivery: 'async', text: 'Pick', questions: [{ title: 'Q' }] }
+}
+function answer(id, value = 'A', title = 'Q') {
+  const questionItemId = JSON.stringify(['request_user_input_async', id, 0])
+  const body = JSON.stringify([{ questionItemId, answer: value, question: title }])
+  const text = '<send_user_message_question_reply>\n' + body
+    + '\n</send_user_message_question_reply>'
+  return { type: 'userMessage', id: 'answer-' + id, content: [{ type: 'text', text }] }
+}
+
+test('Agent Shell shows terminal answers immediately without echoing its own form', async t => {
+  const a = await open(t)
+  const response = a.request('session/prompt', prompt)
+  await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+  a.notify('turn/started', { turn })
+  const values = ['Tea', 'C. Cinema', 'Anywhere']
+  for (const [index, value] of values.entries()) {
+    const id = 'ask-' + index
+    const title = 'Question ' + index
+    const item = { ...question(id), questions: [{ title }] }
+    a.notify('item/completed', { item })
+    const form = await a.wait(() => next(a, 'elicitation/create')[index])
+    const reply = answer(id, value, title)
+    if (!index) {
+      a.send({ id: form.id, result: { action: 'accept', content: { question_0: value } } })
+      const steer = await a.wait(() => a.backend.find(f => f.method === 'turn/steer'))
+      reply.clientId = steer.params.clientUserMessageId
+      reply.content = steer.params.input
+    }
+    a.notify('item/started', { item: reply })
+    a.notify('item/completed', { item: reply })
+    if (index) {
+      const cancel = await a.wait(() => next(a, '$/cancel_request')[index - 1])
+      assert.equal(cancel.params.requestId, form.id)
+      await a.wait(() => queries(a).includes('> ' + title + '\n\n' + value))
+    }
+  }
+  assert.deepEqual(queries(a), ['> Question 1\n\nC. Cinema', '> Question 2\n\nAnywhere'])
+  assert.equal(next(a, 'session/push').length, 1)
+  assert.ok(a.frames.indexOf(await response) < a.frames.indexOf(next(a, 'session/push')[0]))
+  assert.doesNotMatch(JSON.stringify(a.frames), /send_user_message_question_reply|questionItemId/)
+  a.notify('turn/completed', { turn: ended })
+  await a.wait(() => updates(a).some(u => u.sessionUpdate === 'session_push_end'))
+})
+
+test('three async forms withdraw individually and stale answers never steer', async t => {
+  const a = await open(t)
+  const complete = item => a.notify('item/completed', { item })
+  a.notify('turn/started', { turn })
+  for (const id of ['a', 'b', 'c']) complete(question(id))
+  await a.wait(() => next(a, 'elicitation/create').length === 3)
+  const forms = next(a, 'elicitation/create')
+  a.notify('item/completed', { threadId: 'other', item: answer('a') })
+  const order = ['b', 'a', 'c']
+  for (const [i, id] of order.entries()) {
+    complete(answer(id, id))
+    const cancel = await a.wait(() => next(a, '$/cancel_request')[i])
+    assert.equal(cancel.params.requestId, forms['abc'.indexOf(id)].id)
+    a.send({ id: cancel.params.requestId, result: { action: 'accept', content: {} } })
+  }
+  complete({ ...user, content: [{ type: 'text', text: '<send_user_message_question_reply>' }] })
+  await a.wait(() => queries(a).includes('<send_user_message_question_reply>'))
+  assert.deepEqual(queries(a), ['> Q\n\nb', '> Q\n\na', '> Q\n\nc',
+    '<send_user_message_question_reply>'])
+  assert.ok(!a.backend.some(f => f.method === 'turn/steer'))
+})
+
+test('restore reopens only unanswered forms in the running turn', async t => {
+  const a = await fixture(t)
+  await a.request('initialize', initialize(1))
+  a.results['thread/resume'].thread.turns = [
+    { ...ended, id: 'old', items: [user, question('old')] },
+    { ...ended, id: 'stop', status: 'interrupted', items: [question('stop')] },
+    { ...ended, id: 'fail', status: 'failed', items: [question('fail')] },
+    { ...turn, items: [question('a'), question('b'), answer('a')] }
+  ]
+  for (const method of ['session/load', 'session/resume']) {
+    a.frames.length = 0
+    await a.request(method, { sessionId, cwd: a.home, mcpServers: [] })
+    await a.wait(() => next(a, 'elicitation/create').length)
+    assert.equal(next(a, 'elicitation/create').length, 1)
+    assert.deepEqual(queries(a), method === 'session/load' ? ['Question', '> Q\n\nA'] : [])
+    a.notify('item/completed', { item: answer('b') })
+    await a.wait(() => next(a, '$/cancel_request').length)
+  }
+})
+
+test('turn completion withdraws outstanding async forms and ignores late replies', async t => {
+  const a = await open(t)
+  a.notify('turn/started', { turn })
+  a.notify('item/completed', { item: question('a') })
+  const form = await a.wait(() => next(a, 'elicitation/create')[0])
+  a.notify('turn/completed', { turn: ended })
+  await a.wait(() => updates(a).some(u => u.sessionUpdate === 'session_push_end'))
+  assert.deepEqual(next(a, '$/cancel_request').map(f => f.params.requestId), [form.id])
+  a.send({ id: form.id, result: { action: 'accept', content: { question_0: 'late' } } })
+  await a.request('session/list')
+  assert.ok(!a.backend.some(f => ['turn/start', 'turn/steer'].includes(f.method)))
+})
+
+test('Emacs login defaults reuse the account and only override the thread environment', async t => {
+  const config = { shell_environment_policy: { set: { INSIDE_EMACS: 'agent-shell' } } }
+  const a = await open(t, 1, { env: {
+    DEFAULT_AUTH_REQUEST: JSON.stringify({ methodId: 'chat-gpt' }),
+    CODEX_CONFIG: JSON.stringify(config)
+  } })
+  await a.request('session/resume', { cwd: a.home, sessionId, mcpServers: [] })
+  for (const method of ['thread/start', 'thread/resume']) {
+    assert.deepEqual(a.backend.find(f => f.method === method).params.config, config)
+  }
+  assert.ok(!a.backend.some(f => f.method.startsWith('account/login')))
+})
+
+test('invalid overrides fail before connecting and redact values', async t => {
+  for (const options of [
+    { args: ['-c', 'model_provider=private-value'] },
+    { env: { MODEL_PROVIDER: 'private-value' } },
+    { env: { CODEX_CONFIG: '{"model_providers":{"private-value":{}}}' } },
+    { env: { DEFAULT_AUTH_REQUEST: 'private-value' } }
+  ]) {
+    const a = await fixture(t, options)
+    assert.equal((await a.done)[0], 1)
+    assert.deepEqual(a.backend, [])
+    assert.doesNotMatch(a.stderr(), /private-value/)
+  }
+})
+
+test('blocking questions and permission IDs stay separate across remote resolution', async t => {
+  const a = await open(t)
+  const params = { threadId, turnId: turn.id, itemId: 'tool1', command: 'pwd' }
+  a.rpc({ id: 0, method: 'item/commandExecution/requestApproval', params })
+  const approval = await a.wait(() => next(a, 'session/request_permission')[0])
+  const ask = { itemId: 'tool2', threadId, turnId: turn.id, isBlocking: true,
+    autoResolutionMs: 10000, questions: [{ id: 'q', question: 'Pick' }] }
+  a.rpc({ id: '0', method: 'item/tool/requestUserInput', params: ask })
+  const form = await a.wait(() => next(a, 'elicitation/create')[0])
+  a.notify('serverRequest/resolved', { threadId: 'other', requestId: '0' })
+  a.notify('serverRequest/resolved', { requestId: 0 })
+  const cancel = await a.wait(() => next(a, '$/cancel_request')[0])
+  assert.equal(cancel.params.requestId, approval.id)
+  a.send({ id: approval.id, result: { outcome: { outcome: 'selected', optionId: 'allow_once' } } })
+  a.send({ id: form.id, result: { action: 'accept', content: { q: 'yes' } } })
+  const reply = await a.wait(() => a.backend.find(f => f.id === '0' && !f.method))
+  assert.deepEqual(reply.result, { answers: { q: { answers: ['yes'] } } })
+  assert.ok(!a.backend.some(f => f.id === 0 && !f.method))
+})
+
+test('session/resume queues an approval received before the setup reply', async t => {
+  const a = await fixture(t)
+  await a.request('initialize', initialize(1))
+  const result = a.results['thread/resume']
+  const approval = {
+    method: 'item/fileChange/requestApproval', id: 72, params: { threadId, itemId: 'edit' }
+  }
+  a.results['thread/resume'] = ({ id }, rpc) => {
+    rpc(approval)
+    rpc({ id, result })
+  }
+  const ready = await a.request('session/resume', { cwd: a.home, sessionId, mcpServers: [] })
+  const request = await a.wait(() => next(a, 'session/request_permission')[0])
+  assert.ok(a.frames.indexOf(ready) < a.frames.indexOf(request))
+  a.rpc(approval)
+  a.send({ id: request.id, result: { outcome: { outcome: 'selected', optionId: 'allow_once' } } })
+  await a.wait(() => a.backend.some(f => f.id === 72 && f.result?.decision === 'accept'))
+  assert.equal(next(a, 'session/request_permission').length, 1)
+})
+
+test('remote input during a local prompt opens a push only after its prompt response', async t => {
+  const a = await open(t)
+  const response = a.request('session/prompt', prompt)
+  const start = await a.wait(() => a.backend.find(f => f.method === 'turn/start'))
+  a.notify('turn/started', { turn })
+  a.notify('item/started', { item: { ...user, clientId: start.params.clientUserMessageId } })
+  a.notify('item/started', { item: { ...user, id: 'other', clientId: 'other' } })
+  a.notify('item/completed', { item: agent })
+  a.notify('turn/completed', { turn: ended })
+  const local = await response
+  assert.equal(local.result.stopReason, 'end_turn')
+  await a.wait(() => text(a, 'agent_message_chunk').length)
+  const frames = a.frames.slice(a.frames.indexOf(local) + 1)
+  assert.deepEqual(frames.map(f => f.params.update?.sessionUpdate ?? f.method),
+    ['session/push', 'user_message_chunk', 'agent_message_chunk', 'session_push_end'])
+  assert.deepEqual(queries(a), ['Question'])
+})
+
+test('v2 acknowledges insertion once, including simultaneous retries and history', async t => {
+  const a = await open(t, 2)
+  const params = { ...prompt, idempotencyKey: 'example' }
+  const first = a.request('session/prompt', params)
+  const retry = a.request('session/prompt', params)
+  const frame = await a.wait(() => a.backend.find(f => f.method === 'turn/start'))
+  const messageId = frame.params.clientUserMessageId
+  assert.ok(messageId.startsWith('acp-prompt-v1:'))
+  a.notify('turn/started', { turn })
+  const item = { ...user, clientId: messageId }
+  a.notify('item/started', { item })
+  a.notify('item/completed', { item })
+  for (const response of await Promise.all([first, retry])) {
+    assert.deepEqual(response.result, { messageId })
+  }
+  assert.deepEqual(queries(a), ['Question'])
+  a.notify('turn/completed', { turn: ended })
+  a.results['thread/resume'].thread.turns = [{ ...ended, items: [item] }]
+  await a.request('session/resume', { sessionId, cwd: a.home, mcpServers: [] })
+  assert.deepEqual((await a.request('session/prompt', params)).result, { messageId })
+  assert.equal(a.backend.filter(f => f.method === 'turn/start').length, 1)
+})

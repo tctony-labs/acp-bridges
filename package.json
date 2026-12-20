@@ -5,12 +5,13 @@
   "packageManager": "pnpm@10.33.0",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "pnpm --filter @tctony/agy-acp build",
+    "build": "pnpm --filter @tctony/agy-acp --filter @tctony/codex-acp build",
     "test:baseline": "node --test tests/baseline.test.cjs",
     "test:core": "pnpm build && node --test tests/core.test.cjs",
     "test:shared": "pnpm build && node --test tests/shared.test.cjs",
     "test:diff": "pnpm build && node --test tests/diff.test.cjs",
     "test:agy": "pnpm build && node --test --test-timeout=15000 tests/agy*.test.cjs",
+    "test:codex": "pnpm --filter @tctony/codex-acp build && node --test --test-timeout=15000 tests/codex*.test.cjs",
     "test:pack": "pnpm build && node --test tests/pack.test.cjs",
     "test": "pnpm build && node --test --test-timeout=20000 tests/*.test.cjs"
   },

@@ -1,0 +1,312 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { Push } from '@tctony/acp-core/push'
+import type { AppServer, Wire } from '../app-server/client'
+import { Interactions, replies } from './interactions'
+import { Options } from './options'
+
+function input(block: Wire) {
+  if (block.type === 'image') {
+    return { type: 'image', url: 'data:' + block.mimeType + ';base64,' + block.data }
+  }
+  const text = block.type === 'text' ? block.text
+    : block.type === 'resource_link' ? block.uri : block.resource?.text ?? block.resource?.uri
+  if (typeof text !== 'string') throw new Error('Unsupported prompt content')
+  return { type: 'text', text, text_elements: [] }
+}
+
+type Prompt = {
+  finish: (response: Response) => void
+  cancelled: boolean
+}
+
+export class Session {
+  private push: Push
+  private deferring = false
+  private forms: Interactions
+  private own = new Set<string>()
+  private keyed = new Map<string, Promise<Response>>()
+  private insertions = new Map<string, Prompt['finish']>()
+  private seen = new Set<string>()
+  private text = new Map<string, string>()
+  private turn?: string
+  private local?: Prompt
+  private cancelling = false
+  private restoring = false
+  private closed = false
+
+  constructor(
+    readonly id: string,
+    readonly options: Options,
+    private client: Connection,
+    private server: AppServer,
+    private version: number,
+    private pushEnabled: boolean,
+    forms: boolean,
+    private roots: string[]
+  ) {
+    this.push = new Push(client, id)
+    this.forms = new Interactions(id, client, server, forms, text => {
+      void this.prompt([{ type: 'text', text }], true).then(response => {
+        if ('error' in response) console.error('codex-acp: question answer not delivered')
+      })
+    })
+  }
+
+  update(update: Wire) {
+    void this.client.notify('session/update', { sessionId: this.id, update })
+  }
+
+  private append(updates: Wire[], running: boolean) {
+    if (!this.deferring) return this.push.append(updates, running)
+    setImmediate(() => {
+      if (!this.closed) this.push.append(updates, running)
+    })
+  }
+
+  private emit(update: Wire) {
+    if (this.restoring || !this.pushEnabled) return this.update(update)
+    // Agent Shell ignores user chunks while session/prompt is pending. End its
+    // local response before opening the push, even when several events coalesce.
+    if (this.local && update.sessionUpdate === 'user_message_chunk') {
+      this.local.finish({ result: { stopReason: 'end_turn' } })
+      this.local = undefined
+      this.deferring = true
+      setImmediate(() => { this.deferring = false })
+    }
+    if (this.local) this.update(update)
+    else this.append([update], true)
+  }
+
+  private message(item: Wire, done: boolean, replay: boolean) {
+    const key = item.type + ':' + item.id
+    if (this.seen.has(key)) return
+    if (item.type === 'userMessage') {
+      if (!item.content?.length) return
+      this.seen.add(key)
+      const values = replies(item)
+      if (values) this.forms.accept(values)
+      const own = !replay && this.own.has(item.clientId)
+      // A submitting client already shows its own form. V2 still needs an
+      // insertion acknowledgement even if we suppress the answer echo.
+      const inserted = this.insertions.get(item.clientId)
+      if (inserted) {
+        this.insertions.delete(item.clientId)
+        inserted({ result: { messageId: item.clientId } })
+      }
+      if (own && (this.version === 1 || values)) return
+      const messageId = item.clientId || item.id
+      if (values) {
+        const text = values.map(v => '> ' + v.question + '\n\n' + v.answer).join('\n\n')
+        this.chunk('user_message_chunk', messageId, text)
+        return
+      }
+      for (const part of item.content) {
+        if (part.type === 'text') {
+          this.emit({ sessionUpdate: 'user_message_chunk', messageId,
+            content: { type: 'text', text: part.text } })
+        } else if (part.type === 'image') {
+          const match = /^data:([^;]+);base64,(.+)$/.exec(part.url)
+          if (match) this.emit({ sessionUpdate: 'user_message_chunk', messageId,
+            content: { type: 'image', mimeType: match[1], data: match[2] } })
+        }
+      }
+    } else if (item.type === 'agentMessage' && done) {
+      this.seen.add(key)
+      const prefix = this.text.get(item.id) || ''
+      const text = item.text || ''
+      if (text.length > prefix.length && text.startsWith(prefix)) {
+        this.chunk('agent_message_chunk', item.id, text.slice(prefix.length))
+      }
+      this.text.delete(item.id)
+      if (!replay) this.forms.ask(item)
+    } else if (['commandExecution', 'fileChange', 'mcpToolCall'].includes(item.type)) {
+      const first = !this.seen.has('start:' + key)
+      if (!first && !done) return
+      this.seen.add('start:' + key)
+      if (done) this.seen.add(key)
+      this.emit({
+        sessionUpdate: first ? 'tool_call' : 'tool_call_update', toolCallId: item.id,
+        title: item.command || item.tool || 'Edit files',
+        kind: item.type === 'commandExecution' ? 'execute'
+          : item.type === 'fileChange' ? 'edit' : 'other',
+        status: !done ? 'in_progress' : item.status === 'failed' ? 'failed' : 'completed',
+        rawInput: item, rawOutput: item.aggregatedOutput ?? item.result,
+        content: item.aggregatedOutput ? [{ type: 'content',
+          content: { type: 'text', text: item.aggregatedOutput } }] : undefined
+      })
+    }
+  }
+
+  private chunk(sessionUpdate: string, messageId: string, text: string) {
+    if (text) this.emit({ sessionUpdate, messageId, content: { type: 'text', text } })
+  }
+
+  restore(turns: Wire[], replay: boolean) {
+    this.restoring = true
+    const items = turns.flatMap(turn => turn.items ?? [])
+    // Resolve historical answers before opening any remaining forms.
+    for (const item of items) {
+      if (item.type === 'userMessage' && item.clientId?.startsWith('acp-prompt-v1:')) {
+        this.keyed.set(item.clientId, Promise.resolve({ result: { messageId: item.clientId } }))
+      }
+      if (replay) this.message(item, true, true)
+      else {
+        const values = replies(item)
+        if (values) this.forms.accept(values)
+        this.seen.add(item.type + ':' + item.id)
+      }
+    }
+    const active = turns.findLast(turn => turn.status === 'inProgress')
+    this.turn = active?.id
+    this.restoring = false
+    if (!active) return
+    setImmediate(() => {
+      if (this.closed || this.turn !== active.id) return
+      for (const item of active.items ?? []) {
+        if (item.type === 'agentMessage') this.forms.ask(item)
+      }
+    })
+  }
+
+  event(frame: Wire) {
+    const { method, params: p } = frame
+    if (frame.id !== undefined) {
+      this.forms.request(frame)
+      return
+    }
+    switch (method) {
+      case 'serverRequest/resolved':
+        this.forms.resolve(p.requestId)
+        break
+      case 'turn/started':
+        this.turn = p.turn.id
+        if (this.version === 2) {
+          this.update({ sessionUpdate: 'state_update', state: 'running', background: [] })
+        } else if (!this.local && this.pushEnabled) this.append([], true)
+        break
+      case 'item/started':
+      case 'item/completed':
+        this.message(p.item, method === 'item/completed', false)
+        break
+      case 'item/agentMessage/delta':
+        if (this.seen.has('agentMessage:' + p.itemId)) break
+        this.text.set(p.itemId, (this.text.get(p.itemId) || '') + p.delta)
+        this.chunk('agent_message_chunk', p.itemId, p.delta)
+        break
+      case 'item/reasoning/textDelta':
+      case 'item/reasoning/summaryTextDelta':
+        this.chunk('agent_thought_chunk', p.itemId, p.delta)
+        break
+      case 'turn/plan/updated':
+        this.emit({ sessionUpdate: 'plan', entries: p.plan.map((step: Wire) => ({
+          content: step.step, priority: 'medium',
+          status: step.status === 'inProgress' ? 'in_progress' : step.status
+        })) })
+        break
+      case 'thread/name/updated':
+        this.update({ sessionUpdate: 'session_info_update', title: p.threadName })
+        break
+      case 'turn/completed': {
+        if (this.turn && p.turn.id !== this.turn) break
+        this.forms.withdrawQuestions()
+        const stopReason = p.turn.status === 'interrupted' ? 'cancelled' : 'end_turn'
+        if (this.version === 2) {
+          this.update({ sessionUpdate: 'state_update', state: 'idle', stopReason, background: [] })
+        }
+        if (!this.local && this.pushEnabled) this.append([], false)
+        if (this.version === 2) {
+          this.failInsertions()
+        } else {
+          this.local?.finish(p.turn.error ? failure(-32000, p.turn.error.message)
+            : { result: { stopReason } })
+        }
+        this.local = undefined
+        this.turn = undefined
+        this.cancelling = false
+        this.own.clear()
+        break
+      }
+    }
+  }
+
+  prompt(blocks: Wire[], steer = false, key?: string): Promise<Response> {
+    if (this.version !== 2 || key == null) return this.submit(blocks, steer, randomUUID())
+    const digest = createHash('sha256').update(JSON.stringify([this.id, key])).digest('hex')
+    const messageId = 'acp-prompt-v1:' + digest
+    const existing = this.keyed.get(messageId)
+    if (existing) return existing
+    const pending = this.submit(blocks, steer, messageId)
+    this.keyed.set(messageId, pending)
+    void pending.then(result => {
+      if ('error' in result) this.keyed.delete(messageId)
+    }, () => this.keyed.delete(messageId))
+    return pending
+  }
+
+  private failInsertions() {
+    for (const finish of this.insertions.values()) {
+      finish(failure(-32000, 'Message not inserted'))
+    }
+    this.insertions.clear()
+  }
+
+  private async submit(blocks: Wire[], steer: boolean, messageId: string): Promise<Response> {
+    if (!Array.isArray(blocks) || !blocks.length) return failure(-32602, 'Invalid params')
+    if (this.local && !((steer || this.version === 2) && this.turn)) {
+      return failure(-32000, 'Busy')
+    }
+    const params = { threadId: this.id, input: blocks.map(input), clientUserMessageId: messageId }
+    let finish!: Prompt['finish']
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    if (this.version === 2) this.insertions.set(messageId, finish)
+    this.own.add(messageId)
+    if (this.turn) {
+      try {
+        await this.server.call('turn/steer', { ...params, expectedTurnId: this.turn })
+        return this.version === 2 ? pending : { result: { stopReason: 'end_turn' } }
+      } catch {
+        this.insertions.delete(messageId)
+        this.own.delete(messageId)
+        return failure(-32000, 'Could not steer turn')
+      }
+    }
+    const prompt: Prompt = { finish, cancelled: false }
+    this.local = prompt
+    void this.server.call('turn/start', {
+      ...params, ...this.options.turn(this.roots)
+    }).then(({ turn }) => {
+      if (this.local === prompt) {
+        this.turn = turn.id
+        if (prompt.cancelled) void this.cancel()
+      }
+    }).catch(() => {
+      if (this.local === prompt) this.local = undefined
+      this.insertions.delete(messageId)
+      this.own.delete(messageId)
+      finish(failure(-32000, 'Could not start turn'))
+    })
+    return pending
+  }
+
+  async cancel() {
+    if (this.local) this.local.cancelled = true
+    if (!this.turn || this.cancelling) return
+    this.cancelling = true
+    try {
+      await this.server.call('turn/interrupt', { threadId: this.id, turnId: this.turn })
+    } catch {
+      this.cancelling = false
+      console.error('codex-acp: interrupt failed')
+    }
+  }
+
+  close() {
+    this.closed = true
+    this.failInsertions()
+    this.forms.close()
+    this.push.close()
+    this.local?.finish(failure(-32000, 'Session disconnected'))
+    this.local = undefined
+  }
+}

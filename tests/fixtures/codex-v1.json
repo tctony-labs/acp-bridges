@@ -1,0 +1,331 @@
+{
+  "sha256": "a1c465ed2667750c1edf30dd459889bb975f7e011a48ea5f64463687ffe4a23b",
+  "frames": [
+    {
+      "jsonrpc": "2.0",
+      "id": 101,
+      "result": {
+        "protocolVersion": 1,
+        "agentInfo": {
+          "name": "@agentclientprotocol/codex-acp",
+          "title": "Codex",
+          "version": "2.13.0"
+        },
+        "agentCapabilities": {
+          "auth": {
+            "logout": {},
+            "status": {}
+          },
+          "providers": {},
+          "loadSession": true,
+          "promptCapabilities": {
+            "embeddedContext": true,
+            "image": true
+          },
+          "sessionCapabilities": {
+            "resume": {},
+            "list": {},
+            "close": {},
+            "delete": {},
+            "fork": {},
+            "options": {},
+            "title": {},
+            "additionalDirectories": {},
+            "systemPrompt": {}
+          },
+          "mcpCapabilities": {
+            "acp": false,
+            "http": true,
+            "sse": false
+          },
+          "_meta": {
+            "authStatus": {}
+          }
+        },
+        "authMethods": [
+          {
+            "id": "api-key",
+            "name": "API Key",
+            "description": "Use an API key to authenticate",
+            "_meta": {
+              "api-key": {
+                "provider": "openai"
+              }
+            }
+          }
+        ],
+        "_meta": {
+          "steering": {
+            "supported": true
+          },
+          "sessionRead": {
+            "supported": true
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "_auth/status_update",
+      "params": {
+        "authStatus": {
+          "kind": "account",
+          "label": "ChatGPT Plus",
+          "account": {
+            "email": "a@example.invalid",
+            "plan": "plus"
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "auth/status_update",
+      "params": {
+        "state": "authenticated",
+        "accounts": [
+          {
+            "label": "ChatGPT Plus",
+            "active": true,
+            "email": "a@example.invalid"
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 102,
+      "error": {
+        "code": -32601,
+        "message": "\"Method not found\": no/such",
+        "data": {
+          "method": "no/such"
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 103,
+      "result": {
+        "state": "authenticated",
+        "accounts": [
+          {
+            "label": "ChatGPT Plus",
+            "active": true,
+            "email": "a@example.invalid"
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 104,
+      "result": {
+        "sessionId": "01995555-3333-7111-a111-777777777777",
+        "models": {
+          "availableModels": [],
+          "currentModelId": "gpt-5[medium]"
+        },
+        "modes": {
+          "availableModes": [
+            {
+              "id": "read-only",
+              "name": "Read-only",
+              "description": "Requires approval to edit files and access the internet."
+            },
+            {
+              "id": "workspace-write",
+              "name": "Workspace access",
+              "description": "Edit workspace files; ask before writing outside the workspace or accessing the network."
+            },
+            {
+              "id": "agent",
+              "name": "Auto review",
+              "description": "Only ask for actions detected as potentially unsafe"
+            },
+            {
+              "id": "agent-full-access",
+              "name": "Full access",
+              "description": "Unrestricted access to the internet and any file on your computer"
+            }
+          ],
+          "currentModeId": "agent"
+        },
+        "configOptions": [
+          {
+            "id": "model",
+            "name": "Model",
+            "description": "Model Codex uses for the session",
+            "category": "model",
+            "type": "select",
+            "currentValue": "gpt-5",
+            "options": [
+              {
+                "value": "gpt-5",
+                "name": "5"
+              }
+            ]
+          },
+          {
+            "id": "mode",
+            "name": "Mode",
+            "description": "Approval and sandboxing preset for the session",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "agent",
+            "options": [
+              {
+                "value": "read-only",
+                "name": "Read-only",
+                "description": "Requires approval to edit files and access the internet."
+              },
+              {
+                "value": "workspace-write",
+                "name": "Workspace access",
+                "description": "Edit workspace files; ask before writing outside the workspace or accessing the network."
+              },
+              {
+                "value": "agent",
+                "name": "Auto review",
+                "description": "Only ask for actions detected as potentially unsafe"
+              },
+              {
+                "value": "agent-full-access",
+                "name": "Full access",
+                "description": "Unrestricted access to the internet and any file on your computer"
+              }
+            ]
+          },
+          {
+            "id": "collaboration_mode",
+            "name": "Collaboration mode",
+            "description": "How Codex collaborates for subsequent turns",
+            "category": "collaboration_mode",
+            "type": "select",
+            "currentValue": "default",
+            "options": [
+              {
+                "value": "default",
+                "name": "Default"
+              },
+              {
+                "value": "plan",
+                "name": "Plan",
+                "description": "Plan before making changes"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "01995555-3333-7111-a111-777777777777",
+        "update": {
+          "sessionUpdate": "available_commands_update",
+          "availableCommands": [
+            {
+              "name": "plan",
+              "description": "Turn plan mode on.",
+              "input": null
+            },
+            {
+              "name": "mcp",
+              "description": "Show the status of the MCP servers, or reconnect them.",
+              "input": {
+                "hint": "[reconnect]"
+              }
+            },
+            {
+              "name": "skills",
+              "description": "List available skills.",
+              "input": null
+            },
+            {
+              "name": "status",
+              "description": "Display session configuration and token usage.",
+              "input": null
+            },
+            {
+              "name": "review",
+              "description": "Review uncommitted changes, or review with custom instructions.",
+              "input": {
+                "hint": "optional review instructions"
+              }
+            },
+            {
+              "name": "review-branch",
+              "description": "Review changes relative to a base branch.",
+              "input": {
+                "hint": "branch name"
+              }
+            },
+            {
+              "name": "review-commit",
+              "description": "Review a specific commit.",
+              "input": {
+                "hint": "commit sha"
+              }
+            },
+            {
+              "name": "compact",
+              "description": "Summarize conversation to avoid hitting the context limit.",
+              "input": null
+            },
+            {
+              "name": "goal",
+              "description": "Set a goal to keep pursuing.",
+              "input": {
+                "hint": "[<objective>|clear|pause|resume]"
+              }
+            },
+            {
+              "name": "rename",
+              "description": "Rename the current session.",
+              "input": {
+                "hint": "new name"
+              }
+            },
+            {
+              "name": "logout",
+              "description": "Sign out of Codex. This option is available when you are logged in via ChatGPT.",
+              "input": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 105,
+      "result": {
+        "sessions": [
+          {
+            "sessionId": "01995555-3333-7111-a111-777777777777",
+            "cwd": "/work",
+            "title": null,
+            "updatedAt": "2023-11-14T22:13:20.000Z"
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "01995555-3333-7111-a111-777777777777",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "messageId": "output1",
+          "content": {
+            "type": "text",
+            "text": "Reply"
+          }
+        }
+      }
+    }
+  ]
+}

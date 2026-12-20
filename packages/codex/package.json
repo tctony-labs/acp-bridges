@@ -1,0 +1,31 @@
+{
+  "name": "@tctony/codex-acp",
+  "version": "0.1.0",
+  "description": "ACP adapter for the shared Codex app-server",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tctony-labs/acp-bridges.git",
+    "directory": "packages/codex"
+  },
+  "bin": {
+    "codex-acp": "./dist/cli.js"
+  },
+  "files": [
+    "dist/cli.js"
+  ],
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build.mjs"
+  },
+  "devDependencies": {
+    "@tctony/acp-core": "workspace:*",
+    "ws": "8.21.3",
+    "@types/ws": "^8.18.1"
+  }
+}
