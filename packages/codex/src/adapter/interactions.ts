@@ -50,7 +50,9 @@ function schema(questions: Wire[], required: boolean) {
   return { type: 'object', properties, required: required ? questions.map(q => q.id) : undefined }
 }
 
-function answer(content: Wire, q: Wire) {
+function answer(result: Wire, q: Wire) {
+  if (result.action === 'decline') return ['The user declined to answer this question.']
+  const content = result.content
   const value = content?.[q.id]
   const note = content?.[q.id + '_note']
   const values = typeof value === 'string' ? [value] : []
@@ -98,8 +100,8 @@ export class Interactions {
         if ('error' in response) return
         const result = response.result as Wire
         const answers: Wire = Object.create(null)
-        if (result?.action === 'accept') {
-          for (const q of questions) answers[q.id] = { answers: answer(result.content, q) }
+        if (result?.action === 'accept' || result?.action === 'decline') {
+          for (const q of questions) answers[q.id] = { answers: answer(result, q) }
         }
         this.server.reply(id, { answers })
       })
@@ -171,9 +173,9 @@ export class Interactions {
       this.groups.delete(item.id)
       if ('error' in response) return
       const result = response.result as Wire
-      if (result?.action !== 'accept') return
+      if (result?.action !== 'accept' && result?.action !== 'decline') return
       const values = questions.flatMap(q => {
-        const value = answer(result.content, q)
+        const value = answer(result, q)
         if (!value.length) return []
         const text = value.at(-1)!.replace(/^user_note: /, '')
         return [{ answer: text, question: q.question, questionItemId: q.key }]

@@ -449,3 +449,43 @@ test('Agent Shell owns idle steering fallback after cancellation', async t => {
   assert.deepEqual(frame.result, { outcome: 'promptRequired', reason: 'noRunningTurn' })
   assert.ok(!a.backend.some(f => f.method === 'turn/start'))
 })
+
+test('declining a question reports it by ID and keeps the turn running', async t => {
+  const a = await open(t)
+  const pending = a.request('session/prompt', prompt)
+  await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+  a.notify('turn/started', { turn })
+  a.notify('item/completed', { item: question('q') })
+  a.notify('item/completed', { item: question('other') })
+  await a.wait(() => next(a, 'elicitation/create').length === 2)
+  const [first, other] = next(a, 'elicitation/create')
+  a.send({ id: first.id, result: { action: 'decline' } })
+  const steer = await a.wait(() => a.backend.find(f => f.method === 'turn/steer'))
+  assert.equal(steer.params.expectedTurnId, turn.id)
+  const declined = answer('q', 'The user declined to answer this question.')
+  const [start, body, end] = steer.params.input[0].text.split('\n')
+  assert.equal(start, '<send_user_message_question_reply>')
+  assert.equal(end, '</send_user_message_question_reply>')
+  assert.deepEqual(JSON.parse(body), JSON.parse(declined.content[0].text.split('\n')[1]))
+  assert.equal(next(a, '$/cancel_request').length, 0)
+  a.send({ id: other.id, result: { action: 'cancel' } })
+  a.notify('item/completed', { item: agent })
+  a.notify('turn/completed', { turn: ended })
+  assert.equal((await pending).result.stopReason, 'end_turn')
+  assert.deepEqual(text(a, 'agent_message_chunk'), ['Pick', 'Pick', 'Reply'])
+  assert.equal(a.backend.filter(f => f.method === 'turn/steer').length, 1)
+  assert.ok(!a.backend.some(f => f.method === 'turn/interrupt'))
+})
+
+test('declining blocking input returns an explicit answer for each question', async t => {
+  const a = await open(t)
+  const params = { threadId, turnId: turn.id, itemId: 'tool', isBlocking: true,
+    questions: [{ id: 'x', question: 'First?' }, { id: 'y', question: 'Second?' }] }
+  a.rpc({ id: 78, method: 'item/tool/requestUserInput', params })
+  const form = await a.wait(() => next(a, 'elicitation/create')[0])
+  a.send({ id: form.id, result: { action: 'decline' } })
+  const reply = await a.wait(() => a.backend.find(f => f.id === 78 && !f.method))
+  const declined = { answers: ['The user declined to answer this question.'] }
+  assert.deepEqual(reply.result.answers, { x: declined, y: declined })
+  assert.ok(!a.backend.some(f => f.method === 'turn/interrupt'))
+})
