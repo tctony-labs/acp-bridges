@@ -121,7 +121,58 @@ test('a file permission is scoped to the requested file and only answered once',
   })
 })
 
-test('a local prompt cannot enter a running external turn', async t => {
+test('Agent Shell steers without answering the form or ending the prompt', async t => {
+  const { client, server, home } = await fixture(t)
+  const a = client()
+  const { init } = await a.handshake()
+  assert.equal(init.result._meta?.steering?.supported, true)
+  a.request(3, 'session/new', { cwd: home, mcpServers: [] })
+  const { sessionId } = (await a.readUntil(m => m.id === 3)).msg.result
+  a.request(4, 'session/prompt', promptParams(sessionId, 'ask?'))
+  const ask = (await a.readUntil(form)).msg
+  a.request(5, '_session/steering', promptParams(sessionId, 'hold'))
+  const reply = await a.readUntil(m => m.id === 5)
+  assert.deepEqual(reply.msg.result, { outcome: 'injected' })
+
+  const sends = server.calls.filter(c => c.method === 'SendUserCascadeMessage')
+  assert.equal(sends.length, 2)
+  assert.equal(sends[0].body.deliveryStrategy, undefined)
+  const steer = sends[1].body
+  assert.equal(steer.cascadeId, sessionId)
+  assert.equal(steer.deliveryStrategy, 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION')
+  assert.deepEqual(steer.items, [{ text: 'hold' }])
+  assert.ok(steer.clientMessageId && steer.clientMessageId !== sends[0].body.clientMessageId)
+  assert.equal(interactions(server).length, 0)
+  a.send({ id: ask.id, result: { action: 'accept', content: { question_0: 'b' } } })
+  const end = await a.readUntil(m => m.id === 4)
+  assert.equal(end.msg.result.stopReason, 'end_turn')
+  const frames = [...reply.seen, ...end.seen]
+  assert.ok(frames.some(m => m.params?.update?.content?.text === 'answer received'))
+  assert.ok(!frames.some(m => m.params?.update?.sessionUpdate === 'user_message_chunk'))
+  assert.ok(!frames.some(m => m.method === 'session/push' || withdrawn(m)))
+  assert.ok(!server.calls.some(c => c.method === 'CancelCascadeInvocation'))
+})
+
+test('steering handles idle sessions, empty prompts and Connect failures', async t => {
+  const { client, server } = await fixture(t)
+  const a = client()
+  const { sessionId } = await a.open()
+  a.request(4, '_session/steering', {
+    ...promptParams(sessionId, 'wait'), _meta: { steering: { idleBehavior: 'promptRequired' } }
+  })
+  assert.deepEqual((await a.readUntil(m => m.id === 4)).msg.result, { outcome: 'promptRequired' })
+  server.triggerApprovalStep(sessionId)
+  await a.readUntil(permission)
+  a.request(5, '_session/steering', { sessionId, prompt: [] })
+  assert.equal((await a.readUntil(m => m.id === 5)).msg.error.code, -32602)
+  assert.ok(!server.calls.some(c => c.method === 'SendUserCascadeMessage'))
+
+  server.conversations.delete(sessionId)
+  a.request(6, '_session/steering', promptParams(sessionId, 'rejected'))
+  assert.equal((await a.readUntil(m => m.id === 6)).msg.error.code, -32002)
+})
+
+test('only explicit steering can enter an external turn and never grants permission', async t => {
   const { client, server } = await fixture(t)
   const a = client()
   const { sessionId } = await a.open()
@@ -130,6 +181,13 @@ test('a local prompt cannot enter a running external turn', async t => {
   a.request(50, 'session/prompt', promptParams(sessionId, 'do not inject'))
   assert.equal((await a.readUntil(m => m.id === 50)).msg.error?.code, -32000)
   assert.ok(!server.calls.some(c => c.method === 'SendUserCascadeMessage'))
+
+  a.request(51, '_session/steering', promptParams(sessionId, 'hold'))
+  assert.deepEqual((await a.readUntil(m => m.id === 51)).msg.result, { outcome: 'injected' })
+  assert.equal(interactions(server).length, 0)
+  a.send({ method: 'session/cancel', params: { sessionId } })
+  await a.readUntil(m => m.params?.update?.sessionUpdate === 'session_push_end')
+  assert.equal(server.calls.filter(c => c.method === 'CancelCascadeInvocation').length, 1)
 })
 
 test('Busy preserves two distinct identical turns and ignores late acknowledgements', async t => {

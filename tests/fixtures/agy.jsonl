@@ -1,7 +1,7 @@
 {"send":{"id":10,"method":"session/list","params":{}}}
 {"receive":{"jsonrpc":"2.0","error":{"code":-32000,"message":"Initialize first"},"id":10}}
 {"send":{"id":11,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"agent-shell"},"clientCapabilities":{"elicitation":{"form":{}}}}}}
-{"receive":{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentInfo":{"name":"agy-shared-server","version":"1.6.1"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{},"resume":{},"fork":{},"title":{}}},"authMethods":[{"id":"oauth-personal","name":"Log in with Google"}]},"id":11}}
+{"receive":{"jsonrpc":"2.0","result":{"protocolVersion":1,"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"agy-shared-server","version":"1.6.1"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{},"resume":{},"fork":{},"title":{}}},"authMethods":[{"id":"oauth-personal","name":"Log in with Google"}]},"id":11}}
 {"send":{"id":12,"method":"authenticate","params":{"methodId":"invalid"}}}
 {"receive":{"jsonrpc":"2.0","error":{"code":-32602,"message":"Unsupported authentication method"},"id":12}}
 {"send":{"id":13,"method":"authenticate","params":{"methodId":"oauth-personal"}}}

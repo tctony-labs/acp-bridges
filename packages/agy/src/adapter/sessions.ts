@@ -292,12 +292,15 @@ export class Session {
     for (const key of this.pending.keys()) this.withdraw(key)
   }
 
-  async prompt(blocks: Wire[]): Promise<Response> {
-    if (this.local || this.running) return failure(-32000, 'Session busy')
+  async prompt(blocks: Wire[], steer = false): Promise<Response> {
+    if (!steer && (this.local || this.running)) return failure(-32000, 'Session busy')
     if (!Array.isArray(blocks)) return failure(-32602, 'Empty prompt')
     const { items, media, plainText } = promptBlocksToMessage(blocks)
     if (!items.length && !media.length) return failure(-32602, 'Empty prompt')
-    if (plainText.trim() === '/usage') {
+    if (steer && (!this.running || this.cancelling)) {
+      return { result: { outcome: 'promptRequired' } }
+    }
+    if (!steer && plainText.trim() === '/usage') {
       const text = await readQuota(this.server, this.usage)
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
       return { result: { stopReason: 'end_turn' } }
@@ -314,10 +317,17 @@ export class Session {
     const body: Wire = { cascadeId: this.id, items, clientMessageId }
     if (media.length) body.media = media
     if (Object.keys(plannerConfig).length) body.cascadeConfig = { plannerConfig }
+    if (steer) body.deliveryStrategy = 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+    const sent = this.server.call('SendUserCascadeMessage', body, 30000)
+    if (steer) {
+      // Acknowledge delivery separately. The original prompt still owns the turn.
+      await sent
+      return { result: { outcome: 'injected' } }
+    }
     return new Promise<Response>((finish, reject) => {
       const prompt = { finish, started: false, cancelled: false }
       this.local = prompt
-      void this.server.call('SendUserCascadeMessage', body, 30000).catch((error) => {
+      void sent.catch((error) => {
         if (this.local === prompt) this.local = undefined
         reject(error)
       })
