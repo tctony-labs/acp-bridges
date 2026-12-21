@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./acp": "./src/acp/connection.ts",
+    "./local-image": "./src/acp/local-image.ts",
     "./push": "./src/acp/push.ts",
     "./stdio": "./src/transport/stdio.ts"
   }
