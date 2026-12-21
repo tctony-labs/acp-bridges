@@ -489,3 +489,35 @@ test('declining blocking input returns an explicit answer for each question', as
   assert.deepEqual(reply.result.answers, { x: declined, y: declined })
   assert.ok(!a.backend.some(f => f.method === 'turn/interrupt'))
 })
+
+test('rejecting commands, edits and permissions declines only the operation', async t => {
+  const a = await open(t)
+  const pending = a.request('session/prompt', prompt)
+  await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+  a.notify('turn/started', { turn })
+  const requests = [
+    ['commandExecution', { command: 'ls' }],
+    ['commandExecution', { command: 'ls', additionalPermissions: {} }],
+    ['commandExecution', { command: 'ls', availableDecisions: ['accept', 'cancel'] }],
+    ['fileChange', {}],
+    ['permissions', { permissions: { network: { enabled: true } } }]
+  ]
+  for (const [i, [kind, extra]] of requests.entries()) {
+    const id = 'req' + i
+    const params = { threadId, turnId: turn.id, itemId: 'tool' + i, ...extra }
+    a.rpc({ id, method: 'item/' + kind + '/requestApproval', params })
+    const request = await a.wait(() => next(a, 'session/request_permission')[i])
+    const reject = request.params.options.find(o => o.kind === 'reject_once')
+    assert.ok(reject)
+    const outcome = { outcome: 'selected', optionId: reject.optionId }
+    a.send({ id: request.id, result: { outcome } })
+    const reply = await a.wait(() => a.backend.find(f => f.id === id && !f.method))
+    assert.deepEqual(reply.result, kind === 'permissions'
+      ? { permissions: {}, scope: 'turn' } : { decision: 'decline' })
+  }
+  a.notify('item/completed', { item: agent })
+  a.notify('turn/completed', { turn: ended })
+  assert.equal((await pending).result.stopReason, 'end_turn')
+  assert.deepEqual(text(a, 'agent_message_chunk'), ['Reply'])
+  assert.ok(!a.backend.some(f => f.method === 'turn/interrupt'))
+})

@@ -66,8 +66,7 @@ const choices = [
   ['accept', 'allow_once', 'allow_once', 'Yes, proceed'],
   ['acceptForSession', 'allow_for_session', 'allow_always',
     "Yes, and don't ask again for this command in this session"],
-  ['decline', 'decline', 'reject_once', 'No, continue without running it'],
-  ['cancel', 'cancel', 'reject_once', 'No, and tell Codex what to do differently']
+  ['decline', 'decline', 'reject_once', 'Reject']
 ]
 
 export class Interactions {
@@ -112,13 +111,13 @@ export class Interactions {
     const file = method === 'item/fileChange/requestApproval'
     const permissions = method === 'item/permissions/requestApproval'
     if (!file && !permissions && method !== 'item/commandExecution/requestApproval') return
-    const available = file ? ['accept', 'acceptForSession', 'cancel']
-      : params.availableDecisions ?? (params.additionalPermissions ? ['accept', 'cancel'] : null)
+    const available = params.availableDecisions
+      ?? (params.additionalPermissions ? ['accept'] : null)
     const options = permissions ? [
       { optionId: 'allow_permissions_turn', name: 'Allow for turn', kind: 'allow_once' },
       { optionId: 'allow_permissions_session', name: 'Allow for session', kind: 'allow_always' },
       { optionId: 'reject_permissions', name: 'Reject', kind: 'reject_once' }
-    ] : choices.filter(([key]) => !available || available.includes(key))
+    ] : choices.filter(([key]) => key === 'decline' || !available || available.includes(key))
       .map(([key, optionId, kind, name]) => ({
         optionId, kind, name: file && key === 'acceptForSession'
           ? "Yes, and don't ask again for these files" : name
@@ -133,8 +132,9 @@ export class Interactions {
       this.pending.delete(id)
       if ('error' in response) return
       const outcome = (response.result as Wire)?.outcome
-      const selected = outcome?.outcome === 'selected' ? outcome.optionId : 'cancel'
-      if (!options.some(o => o.optionId === selected) && selected !== 'cancel') return
+      const cancelled = outcome?.outcome === 'cancelled'
+      const selected = outcome?.outcome === 'selected' ? outcome.optionId : undefined
+      if (!cancelled && !options.some(o => o.optionId === selected)) return
       if (permissions) {
         const granted = selected === 'allow_permissions_session'
           || selected === 'allow_permissions_turn'
@@ -143,7 +143,7 @@ export class Interactions {
           scope: selected === 'allow_permissions_session' ? 'session' : 'turn'
         })
       } else {
-        const decision = choices.find(c => c[1] === selected)?.[0]
+        const decision = cancelled ? 'cancel' : choices.find(c => c[1] === selected)?.[0]
         if (decision) this.server.reply(id, { decision })
       }
     })
