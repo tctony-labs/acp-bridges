@@ -135,6 +135,7 @@ export class Session {
       try {
         for await (const message of stream) {
           if (!message.update) continue
+          const wasRunning = this.running
           const { updates, interactions } = await this.apply(message.update, snapshot, false)
           if (signal.aborted) return
           snapshot = false
@@ -152,7 +153,12 @@ export class Session {
               if (signal.aborted) return
             }
           }
-          if (this.local) {
+          // Tool results and usage can arrive after cancellation. The transition
+          // to idle still belongs to the active push and must close it.
+          const idleUpdates = !wasRunning && !this.running && updates.every(
+            u => u.sessionUpdate === 'tool_call_update' || u.sessionUpdate === 'usage_update'
+          )
+          if (this.local || idleUpdates) {
             for (const update of updates) this.update(update)
           } else {
             this.push.append(updates, this.running)

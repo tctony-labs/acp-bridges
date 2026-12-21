@@ -223,6 +223,62 @@ test('simultaneous cancellation notifications interrupt the shared turn once', a
   assert.equal(server.calls.filter(c => c.method === 'CancelCascadeInvocation').length, 1)
 })
 
+test('late tool results after cancellation update both clients without a new push', async t => {
+  const { client, server, home } = await fixture(t)
+  const a = client()
+  const b = client()
+  const { sessionId } = await a.open()
+  await b.handshake()
+  b.request(8, 'session/resume', { sessionId, cwd: home })
+  assert.ok((await b.readUntil(m => m.id === 8)).msg.result)
+
+  const push = m => m.method === 'session/push'
+  const end = m => m.params?.update?.sessionUpdate === 'session_push_end'
+  a.request(9, 'session/prompt', promptParams(sessionId, 'hold'))
+  const { msg: first } = await b.readUntil(push)
+  const conv = server.conversations.get(sessionId)
+  const step = {
+    type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+    metadata: { toolCall: { id: 'cmd' } },
+    status: 'CORTEX_STEP_STATUS_RUNNING',
+    runCommand: { commandLine: 'echo hi' }
+  }
+  conv.steps.push(step)
+  server.sendStepsUpdate(conv, [1])
+  for (const peer of [a, b]) {
+    const { msg } = await peer.readUntil(m => m.params?.update?.sessionUpdate === 'tool_call')
+    assert.equal(msg.params.update.toolCallId, 'cmd')
+  }
+  a.send({ method: 'session/cancel', params: { sessionId } })
+  assert.equal((await a.readUntil(m => m.id === 9)).msg.result.stopReason, 'cancelled')
+  await b.readUntil(end)
+  b.send({ id: first.id, result: null })
+
+  step.status = 'CORTEX_STEP_STATUS_DONE'
+  step.runCommand.stdout = 'hi'
+  server.sendStepsUpdate(conv, [1], {
+    contextWindowUsage: { estimatedTokensUsed: 40, maxContextTokens: 1000 }
+  })
+  for (const peer of [a, b]) {
+    const { seen } = await peer.readUntil(m => m.params?.update?.sessionUpdate === 'usage_update')
+    assert.deepEqual(seen.map(m => m.method), ['session/update', 'session/update'])
+    const result = seen[0].params.update
+    assert.equal(result.sessionUpdate, 'tool_call_update')
+    assert.equal(result.toolCallId, 'cmd')
+    assert.equal(result.status, 'completed')
+    assert.equal(result.content[0].content.text, 'hi')
+  }
+
+  a.request(10, 'session/prompt', promptParams(sessionId, 'next'))
+  const { msg, seen } = await a.readUntil(m => m.id === 10)
+  assert.equal(msg.result.stopReason, 'end_turn')
+  assert.ok(!seen.some(m => push(m) || end(m)))
+  const { msg: next } = await b.readUntil(push)
+  const reply = await b.readUntil(end)
+  assert.ok(reply.seen.some(m => m.params?.update?.content?.text === 'next'))
+  b.send({ id: next.id, result: null })
+})
+
 test('a client without push support can still load the complete history', async t => {
   const { client, server, home } = await fixture(t)
   const a = client()
