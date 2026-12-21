@@ -31,6 +31,14 @@ Agent Shell receives live external turns through `session/push`. Clients using A
 
 The adapter uses the shared server’s configuration. Process-level overrides, custom gateway changes and per-client MCP server configurations are unsupported.
 
+## Network approvals and unsupported requests
+
+The editor receives a permission prompt only when Codex requests approval. A command approval shows the protocol and host when Codex supplies them, along with the command or reason. You can allow a command for the session only if Codex offers that choice. The adapter does not apply persistent network policy amendments.
+
+A separate network permission request can grant access for a turn or session. This request specifies a network switch and an optional reason. It does not specify a host. Rejecting or cancelling grants nothing. Ordinary tool and network events never trigger permission prompts.
+
+For an unsupported request or a client that cannot handle it, the adapter reports the method name on stderr once per pending request. It leaves the request unanswered so another connected client can handle it. When Codex reports a resolution, the adapter withdraws the matching editor prompt and ignores late answers.
+
 ## Images and embedded resources
 
 Use ACP `image` or `resource.blob` with an image MIME type and Base64 data for PNG, JPEG, WebP or GIF. Both `session/prompt` and `_session/steering` preserve the order of images, text and `resource.text` blocks. Invalid Base64 or an unsupported attachment type rejects the entire message.

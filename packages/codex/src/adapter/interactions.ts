@@ -62,6 +62,19 @@ function answer(result: Wire, q: Wire) {
   return values
 }
 
+export function warnUnsupported(method: unknown) {
+  const type = typeof method === 'string' && /^[a-zA-Z][a-zA-Z0-9_./-]{0,119}$/.test(method)
+    ? method : 'invalid method'
+  console.error('codex-acp: unsupported interaction', type)
+}
+
+const networkChoices = [
+  ['accept', 'allow_once', 'allow_once', 'Allow once'],
+  ['acceptForSession', 'allow_for_session', 'allow_always', 'Allow for session'],
+  ['decline', 'decline', 'reject_once', 'Reject'],
+  ['cancel', 'cancel', 'reject_once', 'Cancel turn']
+]
+
 const choices = [
   ['accept', 'allow_once', 'allow_once', 'Yes, proceed'],
   ['acceptForSession', 'allow_for_session', 'allow_always',
@@ -70,7 +83,8 @@ const choices = [
 ]
 
 export class Interactions {
-  private pending = new Map<Id, number>()
+  // null keeps an unhandled request pending until Codex resolves it.
+  private pending = new Map<Id, number | null>()
   private groups = new Map<string, { id: number; item: Wire; fields: string[] }>()
   private answered = new Set<string>()
 
@@ -83,12 +97,27 @@ export class Interactions {
   ) {}
 
   request({ id, method, params }: Wire) {
+    if (typeof id !== 'number' && typeof id !== 'string') return
     if (this.pending.has(id)) return
+
+    const unsupported = () => {
+      this.pending.set(id, null)
+      warnUnsupported(method)
+    }
+
     const sessionId = this.sessionId
     const toolCallId = params.itemId
     if (method === 'item/tool/requestUserInput') {
-      if (!this.forms) return
       const questions: Wire[] = params.questions
+      if (!this.forms || !Array.isArray(questions) || !questions.length) return unsupported()
+      for (const q of questions) {
+        if (typeof q?.id !== 'string') return unsupported()
+        if (q.options == null) continue
+        if (!Array.isArray(q.options) ||
+            q.options.some((o: Wire) => typeof o?.label !== 'string')) {
+          return unsupported()
+        }
+      }
       const acpId = this.client.request('elicitation/create', {
         sessionId, toolCallId, mode: 'form', message: 'Codex needs your input to continue.',
         requestedSchema: schema(questions, true), _meta: { codex: {
@@ -96,8 +125,9 @@ export class Interactions {
         } }
       }, response => {
         this.pending.delete(id)
-        if ('error' in response) return
+        if ('error' in response) return unsupported()
         const result = response.result as Wire
+        if (!['accept', 'decline', 'cancel'].includes(result?.action)) return unsupported()
         const answers: Wire = Object.create(null)
         if (result?.action === 'accept' || result?.action === 'decline') {
           for (const q of questions) answers[q.id] = { answers: answer(result, q) }
@@ -110,40 +140,67 @@ export class Interactions {
 
     const file = method === 'item/fileChange/requestApproval'
     const permissions = method === 'item/permissions/requestApproval'
-    if (!file && !permissions && method !== 'item/commandExecution/requestApproval') return
+    const command = method === 'item/commandExecution/requestApproval'
+    if (!file && !permissions && !command) return unsupported()
+
+    const profile = permissions ? params.permissions : command ? params.additionalPermissions : null
+    const target = command ? params.networkApprovalContext : null
+    const network = target != null || profile?.network?.enabled === true
+    if (target != null && (typeof target.host !== 'string' || !target.host.trim() ||
+        !['http', 'https', 'socks5Tcp', 'socks5Udp'].includes(target.protocol))) {
+      return unsupported()
+    }
+    if (permissions && !network && !profile?.fileSystem) return unsupported()
+
+    // Policy amendments persist beyond this decision. Never map them to a one-time grant.
     const available = params.availableDecisions
-      ?? (params.additionalPermissions ? ['accept'] : null)
+      ?? (network ? ['accept', 'decline'] : profile ? ['accept'] : null)
+    if (available != null && !Array.isArray(available)) return unsupported()
+    const actions: string[][] = network && command
+      ? available.flatMap((key: unknown) => networkChoices.filter(choice => choice[0] === key))
+      : choices.filter(([key]) => key === 'decline' || !available || available.includes(key))
     const options = permissions ? [
       { optionId: 'allow_permissions_turn', name: 'Allow for turn', kind: 'allow_once' },
       { optionId: 'allow_permissions_session', name: 'Allow for session', kind: 'allow_always' },
       { optionId: 'reject_permissions', name: 'Reject', kind: 'reject_once' }
-    ] : choices.filter(([key]) => key === 'decline' || !available || available.includes(key))
-      .map(([key, optionId, kind, name]) => ({
-        optionId, kind, name: file && key === 'acceptForSession'
-          ? "Yes, and don't ask again for these files" : name
-      }))
+    ] : actions.map(([key, optionId, kind, name]) => ({
+      optionId, kind, name: file && key === 'acceptForSession'
+        ? "Yes, and don't ask again for these files" : name
+    }))
+    if (!options.length) return unsupported()
+
+    let title = params.command || params.reason || (file ? 'Edit files' : 'Permissions')
+    if (network) {
+      const access = target ? 'Network access to ' + target.protocol + '://' + target.host
+        : 'Network access'
+      title = [access, profile?.fileSystem && 'File system access', params.command, params.reason]
+        .filter(Boolean).join(' — ')
+    }
     const toolCall = {
-      toolCallId, title: params.command || params.reason || (file ? 'Edit files' : 'Permissions'),
+      toolCallId, title,
       kind: file ? 'edit' : permissions ? 'other' : 'execute', status: 'pending'
     }
     const acpId = this.client.request('session/request_permission', {
       sessionId, toolCall, options
     }, response => {
       this.pending.delete(id)
-      if ('error' in response) return
+      if ('error' in response) return unsupported()
       const outcome = (response.result as Wire)?.outcome
       const cancelled = outcome?.outcome === 'cancelled'
       const selected = outcome?.outcome === 'selected' ? outcome.optionId : undefined
-      if (!cancelled && !options.some(o => o.optionId === selected)) return
+      if (!cancelled && !options.some(o => o.optionId === selected)) return unsupported()
       if (permissions) {
         const granted = selected === 'allow_permissions_session'
           || selected === 'allow_permissions_turn'
+        const approved: Wire = {}
+        if (granted && network) approved.network = { enabled: true }
+        if (granted && profile.fileSystem) approved.fileSystem = profile.fileSystem
         this.server.reply(id, {
-          permissions: granted ? params.permissions : {},
+          permissions: approved,
           scope: selected === 'allow_permissions_session' ? 'session' : 'turn'
         })
       } else {
-        const decision = cancelled ? 'cancel' : choices.find(c => c[1] === selected)?.[0]
+        const decision = cancelled ? 'cancel' : actions.find(c => c[1] === selected)?.[0]
         if (decision) this.server.reply(id, { decision })
       }
     })
@@ -152,7 +209,7 @@ export class Interactions {
 
   resolve(id: Id) {
     const acpId = this.pending.get(id)
-    if (acpId !== undefined) this.client.withdraw(acpId)
+    if (acpId != null) this.client.withdraw(acpId)
     this.pending.delete(id)
   }
 

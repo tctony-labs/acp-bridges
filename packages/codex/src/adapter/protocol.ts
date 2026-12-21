@@ -1,10 +1,11 @@
 import { version } from '../../package.json'
 import { isAbsolute } from 'node:path'
-import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { Connection, failure, type Id, type Response } from '@tctony/acp-core/acp'
 import { AppServer, type Wire } from '../app-server/client'
 import { Auth, authMethods } from './auth'
 import { builtinCommands, Commands } from './commands'
 import { loadImages } from './content'
+import { warnUnsupported } from './interactions'
 import { Options } from './options'
 import { Session } from './session'
 import { AutoTitle } from './title'
@@ -30,6 +31,7 @@ export class Adapter {
   private sessions = new Map<string, Session>()
   private titles = new Map<string, AutoTitle>()
   private loading = new Map<string, Wire[]>()
+  private unrouted = new Set<Id>()
   private server = new AppServer(frame => this.receive(frame), () => this.lost())
   private version = 0
   private capabilities: Wire = {}
@@ -52,6 +54,14 @@ export class Adapter {
     if (frame.method === 'account/updated') {
       void this.auth.status(true).catch(() => console.error('codex-acp: account refresh failed'))
     }
+    if (frame.method === 'serverRequest/resolved') this.unrouted.delete(frame.params?.requestId)
+    const requestId = frame.id
+    if ((typeof requestId === 'string' || typeof requestId === 'number') &&
+        !this.loading.has(id) && !this.sessions.has(id)) {
+      if (!this.unrouted.has(requestId)) warnUnsupported(frame.method)
+      this.unrouted.add(requestId)
+      return
+    }
     if (!id) return
     const title = this.titles.get(id)
     if (title) return title.event(frame)
@@ -61,6 +71,7 @@ export class Adapter {
   }
 
   private lost() {
+    this.unrouted.clear()
     this.ready = undefined
     this.auth.close()
     for (const session of this.sessions.values()) session.close()
