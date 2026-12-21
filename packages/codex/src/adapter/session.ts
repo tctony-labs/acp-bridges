@@ -1,23 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { localImageLink } from '@tctony/acp-core/local-image'
 import { Push } from '@tctony/acp-core/push'
 import type { AppServer, Wire } from '../app-server/client'
 import { Commands, parseCommand } from './commands'
+import { input, loadImages, savedImage, userContent } from './content'
 import { Interactions, replies } from './interactions'
 import { Options } from './options'
 import type { AutoTitle } from './title'
 import { toolProgress, toolUpdates } from './tools'
 import { promptUsage } from './usage'
-
-function input(block: Wire) {
-  if (block.type === 'image') {
-    return { type: 'image', url: 'data:' + block.mimeType + ';base64,' + block.data }
-  }
-  const text = block.type === 'text' ? block.text
-    : block.type === 'resource_link' ? block.uri : block.resource?.text ?? block.resource?.uri
-  if (typeof text !== 'string') throw new Error('Unsupported prompt content')
-  return { type: 'text', text, text_elements: [] }
-}
 
 type Prompt = {
   finish: (response: Response) => void
@@ -25,6 +17,7 @@ type Prompt = {
 }
 
 export class Session {
+  private imageQueue?: Wire[]
   private push: Push
   private deferring = false
   private forms: Interactions
@@ -119,14 +112,8 @@ export class Session {
         return
       }
       for (const part of item.content) {
-        if (part.type === 'text') {
-          this.emit({ sessionUpdate: 'user_message_chunk', messageId,
-            content: { type: 'text', text: part.text } })
-        } else if (part.type === 'image') {
-          const match = /^data:([^;]+);base64,(.+)$/.exec(part.url)
-          if (match) this.emit({ sessionUpdate: 'user_message_chunk', messageId,
-            content: { type: 'image', mimeType: match[1], data: match[2] } })
-        }
+        const content = userContent(part)
+        if (content) this.emit({ sessionUpdate: 'user_message_chunk', messageId, content })
       }
     } else if ((item.type === 'agentMessage' || item.type === 'plan') && done) {
       this.seen.add(key)
@@ -198,6 +185,28 @@ export class Session {
   }
 
   event(frame: Wire) {
+    // Preserve event order while fetching a saved image.
+    if (this.imageQueue) {
+      this.imageQueue.push(frame)
+      return
+    }
+    const { item, turnId } = frame.params ?? {}
+    if (turnId && item?.type === 'userMessage' && !this.seen.has('userMessage:' + item.id) &&
+        item.content?.some(savedImage)) {
+      const queue: Wire[] = []
+      this.imageQueue = queue
+      void loadImages(this.server, this.id, [{ id: turnId, items: [item] }]).then(() => {
+        this.imageQueue = undefined
+        if (this.closed) return
+        this.handleEvent(frame)
+        for (const next of queue) this.event(next)
+      })
+      return
+    }
+    this.handleEvent(frame)
+  }
+
+  private handleEvent(frame: Wire) {
     const { method, params: p } = frame
     if (frame.id !== undefined) {
       this.forms.request(frame)
@@ -323,6 +332,17 @@ export class Session {
     if (this.local && !((steer || this.version === 2) && this.turn)) {
       return failure(-32000, 'Busy')
     }
+    const parts: Wire[] = []
+    for (const block of blocks) {
+      const linked = block?.type === 'resource_link' ? localImageLink(block) : undefined
+      if (typeof linked === 'string') return failure(-32602, linked)
+      const part = input(linked ?? block)
+      if (!part) {
+        return failure(-32602, 'Invalid content or unsupported attachment. ' +
+          'Images require a PNG, JPEG, WebP or GIF MIME type and Base64 data.')
+      }
+      parts.push(part)
+    }
     const command = steer ? undefined : parseCommand(blocks)
     if (command && this.turn) return failure(-32000, 'Busy')
     if (command && this.version === 2) {
@@ -345,7 +365,6 @@ export class Session {
         return failure(-32000, 'Could not run /' + name)
       }
     }
-    const parts: Wire[] = blocks.map(input)
     const skill = this.commands.skill(blocks[0])
     if (skill) parts.push(skill)
     const params = { threadId: this.id, input: parts, clientUserMessageId: messageId }

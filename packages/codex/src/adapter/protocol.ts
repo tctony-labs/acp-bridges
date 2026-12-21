@@ -4,6 +4,7 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { AppServer, type Wire } from '../app-server/client'
 import { Auth, authMethods } from './auth'
 import { builtinCommands, Commands } from './commands'
+import { loadImages } from './content'
 import { Options } from './options'
 import { Session } from './session'
 import { AutoTitle } from './title'
@@ -172,6 +173,7 @@ export class Adapter {
       this.sessions.get(id)?.close()
       this.sessions.set(id, session)
       const replay = method === 'session/load' || p.replayFrom?.type === 'start'
+      if (replay) await loadImages(this.server, id, thread.turns ?? [])
       session.restore(thread.turns ?? [], replay)
       if (restore) {
         const title = sessionTitle(thread)
