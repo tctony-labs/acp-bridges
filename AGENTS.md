@@ -6,9 +6,10 @@ Git 标签格式为 `<适配器名>-acp-v<version>`，其中 `<version>` 与目�
 | --- | --- | --- | --- |
 | `@tctony/agy-acp` | `packages/agy/package.json` | `agy-acp-v1.2.3` | `agy-acp-v1.2.3-rc.1` |
 | `@tctony/codex-acp` | `packages/codex/package.json` | `codex-acp-v1.2.3` | `codex-acp-v1.2.3-rc.1` |
+| `@tctony/cursor-acp` | `packages/cursor/package.json` | `cursor-acp-v1.2.3` | `cursor-acp-v1.2.3-rc.1` |
 
 1. 在 `main` 上更新目标包的 `version` 并提交。发布 patch 时将补丁号加一。
 2. 执行 `git push origin main`。推送失败时停止发布，不创建或推送标签。
-3. 主干推送成功后，执行 `git tag <tag> main` 从 `main` 创建发布标签，再执行 `git push origin <tag>`。两个包同时发布时，只需推送一次 `main`，然后分别创建并推送各自的标签。
+3. 主干推送成功后，执行 `git tag <tag> main` 从 `main` 创建发布标签，再执行 `git push origin <tag>`。多个包同时发布时，只需推送一次 `main`，然后分别创建并推送各自的标签。
 
 [GitHub Actions](.github/workflows/publish.yml) 收到标签后自动测试并发布。无预发布后缀的版本发布到 `latest`，带 `-rc.1`、`-beta.1` 等预发布后缀的版本发布到 `next`。

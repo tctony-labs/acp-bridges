@@ -12,6 +12,7 @@ Start a task in the terminal, follow its progress in your editor, and answer a p
 | --- | --- | --- | --- |
 | Codex | `@tctony/codex-acp` | `codex-acp` | Codex app-server |
 | Antigravity | `@tctony/agy-acp` | `agy-acp` | Antigravity Shared Server |
+| Cursor | `@tctony/cursor-acp` | [`cursor-acp`](packages/cursor/README.md) | Cursor Agent Host |
 
 Each adapter is a separate npm package with its own version. Install only the one you need.
 
@@ -28,10 +29,12 @@ flowchart TD
     Server --> Session[Shared session]
 ```
 
-Codex uses WebSocket over a Unix socket. Antigravity uses Connect RPC. Neither adapter requires an additional bridge daemon.
+Codex uses WebSocket over a Unix socket. Antigravity and Cursor use Connect RPC. No additional bridge daemon is needed.
+
+On macOS, `cursor-acp` connects to the existing Agent Host or starts one if needed. When sign-in is required, the Cursor CLI opens your browser and the adapter waits for authorization. See the [Cursor setup guide](packages/cursor/README.md).
 
 ## Shared sessions
 
 - **Follow the conversation.** Prompts from other clients appear alongside responses and tool activity. Your own messages appear only once.
-- **Disconnect and resume.** Closing your editor leaves the task running. Cancel the task explicitly to stop it.
+- **Disconnect and resume.** Closing your editor detaches it. Cursor may stop tasks when its last client disconnects. Cancel the task explicitly to stop it.
 - **Answer once.** Answering a question or resolving a permission request on one client dismisses that request on the others. Unrelated requests stay open.
