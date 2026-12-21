@@ -62,6 +62,11 @@ export class Auth {
     return { result, legacy }
   }
 
+  async logout() {
+    await this.server.call('account/logout')
+    await this.status(true)
+  }
+
   async login(request: Wire, capabilities: Wire): Promise<Response> {
     const { methodId } = request
     if (methodId === 'api-key') {

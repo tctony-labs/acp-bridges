@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { AppServer, type Wire } from '../app-server/client'
 import { Auth, authMethods } from './auth'
+import { builtinCommands, Commands } from './commands'
 import { Options } from './options'
 import { Session } from './session'
 
@@ -35,6 +36,10 @@ export class Adapter {
   }
 
   private receive(frame: Wire) {
+    if (frame.method === 'skills/changed') {
+      for (const session of this.sessions.values()) void session.refreshCommands()
+      return
+    }
     const id = frame.params?.threadId ?? frame.params?.thread?.id
     if (frame.method === 'account/login/completed') this.auth.completed(frame.params)
     if (frame.method === 'account/updated') {
@@ -143,11 +148,16 @@ export class Adapter {
       })
       const thread = setup.thread
       const id = thread.id
-      const options = await this.options(setup)
+      const roots = p.additionalDirectories ?? []
+      const cwds = [setup.cwd ?? p.cwd, ...roots]
+      const commands = new Commands(this.server, this.auth, id, cwds, this.version)
+      const [options, availableCommands] = await Promise.all([
+        this.options(setup), commands.available()
+      ])
       const session = new Session(id, options, this.client, this.server, this.version,
         this.version === 1 && (this.clientInfo.name === 'agent-shell'
           || !!this.capabilities.session?.push),
-        !!this.capabilities.elicitation?.form, p.additionalDirectories ?? [])
+        !!this.capabilities.elicitation?.form, roots, commands)
       this.sessions.get(id)?.close()
       this.sessions.set(id, session)
       const replay = method === 'session/load' || p.replayFrom?.type === 'start'
@@ -163,9 +173,15 @@ export class Adapter {
       }
       setImmediate(() => {
         if (this.sessions.get(id) !== session) return
+        if (this.version === 1) {
+          session.update({ sessionUpdate: 'available_commands_update', availableCommands })
+        }
         for (const frame of queue) session.event(frame)
       })
-      return { result: { ...(!restore && { sessionId: id }), ...options.setup() } }
+      return { result: {
+        ...(!restore && { sessionId: id }), ...options.setup(),
+        ...(this.version === 2 && { availableCommands })
+      } }
     } finally {
       if (restore) this.loading.delete(p.sessionId)
     }
@@ -188,8 +204,7 @@ export class Adapter {
         case 'auth/logout':
         case 'authentication/logout':
         case 'logout':
-          await this.server.call('account/logout')
-          await this.auth.status(true)
+          await this.auth.logout()
           return { result: {} }
         case 'auth/login':
         case 'authenticate': return await this.auth.login(p, this.capabilities)
@@ -203,7 +218,8 @@ export class Adapter {
         }
         case 'session/options': {
           const { config } = await this.server.call('config/read', { cwd: p.cwd })
-          return { result: (await this.options(config)).setup(true) }
+          const options = (await this.options(config)).setup(true)
+          return { result: { ...options, ...(v2 && { availableCommands: builtinCommands(2) }) } }
         }
         case 'session/new':
         case 'session/load':

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import type { AppServer, Wire } from '../app-server/client'
+import { Commands, parseCommand } from './commands'
 import { Interactions, replies } from './interactions'
 import { Options } from './options'
 
@@ -43,7 +44,8 @@ export class Session {
     private version: number,
     private pushEnabled: boolean,
     forms: boolean,
-    private roots: string[]
+    private roots: string[],
+    private commands: Commands
   ) {
     this.push = new Push(client, id)
     this.forms = new Interactions(id, client, server, forms, text => {
@@ -55,6 +57,11 @@ export class Session {
 
   update(update: Wire) {
     void this.client.notify('session/update', { sessionId: this.id, update })
+  }
+
+  async refreshCommands() {
+    const availableCommands = await this.commands.available()
+    if (!this.closed) this.update({ sessionUpdate: 'available_commands_update', availableCommands })
   }
 
   private append(updates: Wire[], running: boolean) {
@@ -111,7 +118,7 @@ export class Session {
             content: { type: 'image', mimeType: match[1], data: match[2] } })
         }
       }
-    } else if (item.type === 'agentMessage' && done) {
+    } else if ((item.type === 'agentMessage' || item.type === 'plan') && done) {
       this.seen.add(key)
       const prefix = this.text.get(item.id) || ''
       const text = item.text || ''
@@ -119,7 +126,11 @@ export class Session {
         this.chunk('agent_message_chunk', item.id, text.slice(prefix.length))
       }
       this.text.delete(item.id)
-      if (!replay) this.forms.ask(item)
+      if (!replay && item.type === 'agentMessage') this.forms.ask(item)
+    } else if (done && (item.type === 'exitedReviewMode' || item.type === 'contextCompaction')) {
+      this.seen.add(key)
+      const text = item.type === 'exitedReviewMode' ? item.review : 'Context compacted.'
+      this.chunk('agent_message_chunk', item.id, text)
     } else if (['commandExecution', 'fileChange', 'mcpToolCall'].includes(item.type)) {
       const first = !this.seen.has('start:' + key)
       if (!first && !done) return
@@ -184,16 +195,20 @@ export class Session {
         if (this.version === 2) {
           this.update({ sessionUpdate: 'state_update', state: 'running', background: [] })
         } else if (!this.local && this.pushEnabled) this.append([], true)
+        if (this.local?.cancelled) void this.cancel()
         break
       case 'item/started':
       case 'item/completed':
         this.message(p.item, method === 'item/completed', false)
         break
-      case 'item/agentMessage/delta':
-        if (this.seen.has('agentMessage:' + p.itemId)) break
+      case 'item/plan/delta':
+      case 'item/agentMessage/delta': {
+        const type = method === 'item/plan/delta' ? 'plan' : 'agentMessage'
+        if (this.seen.has(type + ':' + p.itemId)) break
         this.text.set(p.itemId, (this.text.get(p.itemId) || '') + p.delta)
         this.chunk('agent_message_chunk', p.itemId, p.delta)
         break
+      }
       case 'item/reasoning/textDelta':
       case 'item/reasoning/summaryTextDelta':
         this.chunk('agent_thought_chunk', p.itemId, p.delta)
@@ -203,6 +218,9 @@ export class Session {
           content: step.step, priority: 'medium',
           status: step.status === 'inProgress' ? 'in_progress' : step.status
         })) })
+        break
+      case 'thread/tokenUsage/updated':
+        this.commands.usage = p.tokenUsage
         break
       case 'thread/name/updated':
         this.update({ sessionUpdate: 'session_info_update', title: p.threadName })
@@ -256,11 +274,37 @@ export class Session {
     if (this.local && !((steer || this.version === 2) && this.turn)) {
       return failure(-32000, 'Busy')
     }
-    const params = { threadId: this.id, input: blocks.map(input), clientUserMessageId: messageId }
+    const command = steer ? undefined : parseCommand(blocks)
+    if (command && this.turn) return failure(-32000, 'Busy')
+    if (command && this.version === 2) {
+      this.update({ sessionUpdate: 'user_message_chunk', messageId, content: blocks[0] })
+    }
+    if (command && !command.method) {
+      const { name, arg, usage } = command
+      try {
+        const text = usage ?? await this.commands.run(name, arg, this.options)
+        if (name === 'plan' && !usage) {
+          this.update({ sessionUpdate: 'config_option_update',
+            configOptions: this.options.configOptions })
+        }
+        this.update({ sessionUpdate: 'agent_message_chunk', messageId: randomUUID(),
+          content: { type: 'text', text } })
+        return { result: this.version === 2 ? { messageId } : { stopReason: 'end_turn' } }
+      } catch {
+        console.error('codex-acp: command failed', name)
+        return failure(-32000, 'Could not run /' + name)
+      }
+    }
+    const parts: Wire[] = blocks.map(input)
+    const skill = this.commands.skill(blocks[0])
+    if (skill) parts.push(skill)
+    const params = { threadId: this.id, input: parts, clientUserMessageId: messageId }
     let finish!: Prompt['finish']
     const pending = new Promise<Response>(resolve => { finish = resolve })
-    if (this.version === 2) this.insertions.set(messageId, finish)
-    this.own.add(messageId)
+    if (!command) {
+      if (this.version === 2) this.insertions.set(messageId, finish)
+      this.own.add(messageId)
+    }
     if (this.turn) {
       try {
         await this.server.call('turn/steer', { ...params, expectedTurnId: this.turn })
@@ -276,18 +320,22 @@ export class Session {
     }
     const prompt: Prompt = { finish, cancelled: false }
     this.local = prompt
-    void this.server.call('turn/start', {
-      ...params, ...this.options.turn(this.roots)
-    }).then(({ turn }) => {
-      if (this.local === prompt) {
+    const start = command
+      ? this.server.call(command.method, { threadId: this.id, ...command.params })
+      : this.server.call('turn/start', { ...params, ...this.options.turn(this.roots) })
+    void start.then(({ turn }) => {
+      // Compaction only reports its turn ID in turn/started.
+      if (this.local === prompt && turn) {
         this.turn = turn.id
         if (prompt.cancelled) void this.cancel()
       }
+      if (command && this.version === 2) finish({ result: { messageId } })
     }).catch(() => {
       if (this.local === prompt) this.local = undefined
       this.insertions.delete(messageId)
       this.own.delete(messageId)
-      finish(failure(-32000, 'Could not start turn'))
+      if (command) console.error('codex-acp: command failed', command.name)
+      finish(failure(-32000, command ? 'Could not run /' + command.name : 'Could not start turn'))
     })
     return pending
   }

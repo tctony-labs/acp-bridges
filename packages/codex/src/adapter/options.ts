@@ -35,6 +35,7 @@ export class Options {
   ) {
     this.model = setup.model || models.find(m => m.isDefault)?.id || models[0]?.id
     this.effort = setup.reasoningEffort ?? this.current?.defaultReasoningEffort
+    this.collaboration = setup.collaborationMode?.mode ?? 'default'
     this.fast = ['fast', 'priority'].includes(setup.serviceTier)
     this.mode = setup.sandbox?.type === 'readOnly' ? 'read-only'
       : setup.sandbox?.type === 'dangerFullAccess' ? 'agent-full-access'
@@ -122,6 +123,14 @@ export class Options {
     return true
   }
 
+  collaborationMode(mode: string) {
+    return {
+      mode, settings: {
+        model: this.model, reasoning_effort: this.effort, developer_instructions: null
+      }
+    }
+  }
+
   turn(roots: string[]) {
     const full = this.mode === 'agent-full-access'
     const sandboxPolicy = full ? { type: 'dangerFullAccess' }
@@ -136,11 +145,7 @@ export class Options {
         ? 'fast' : null,
       approvalPolicy: full ? 'never' : 'on-request',
       approvalsReviewer: this.mode === 'agent' ? 'auto_review' : 'user', sandboxPolicy,
-      ...(this.collaboration === 'plan' && { collaborationMode: {
-        mode: 'plan', settings: {
-          model: this.model, reasoning_effort: this.effort, developer_instructions: null
-        }
-      } })
+      ...(this.collaboration === 'plan' && { collaborationMode: this.collaborationMode('plan') })
     }
   }
 }

@@ -34,8 +34,12 @@ for (const version of [1, 2]) {
     assert.deepEqual(await a.request('no/such'), frames.find(f => f.id === 102))
     assert.deepEqual((await a.request('auth/status')).result, result(103))
     const setup = await a.request('session/new', { cwd: a.home, mcpServers: [] })
-    const { availableCommands, ...expected } = result(104)
-    assert.deepEqual(setup.result, expected)
+    assert.deepEqual(setup.result, result(104))
+    if (version === 1) {
+      const commands = await a.wait(() => updates(a).find(u => u.availableCommands))
+      const expected = frames.find(f => f.params?.update?.availableCommands)
+      assert.deepEqual(commands, expected.params.update)
+    }
     const list = await a.request('session/list', { cwd: a.home })
     const normalized = JSON.parse(JSON.stringify(list.result).replaceAll(a.home, '/work'))
     assert.deepEqual(normalized, result(105))
@@ -59,6 +63,7 @@ for (const version of [1, 2]) {
     assert.equal(text(a, 'agent_message_chunk').join(''), 'Reply')
     if (version === 1) {
       assert.deepEqual(updates(a).map(u => u.sessionUpdate), [
+        'available_commands_update',
         'user_message_chunk', 'agent_message_chunk', 'agent_message_chunk', 'session_push_end'
       ])
       a.send({ id: a.frames[start].id, result: {} })
