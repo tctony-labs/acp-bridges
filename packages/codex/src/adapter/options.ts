@@ -46,6 +46,10 @@ export class Options {
     return this.models.find(m => m.id === this.model || m.model === this.model)
   }
 
+  hasModel(model: string) {
+    return this.models.some(m => m.model === model)
+  }
+
   get configOptions() {
     const options: Wire[] = []
     const select = (id: string, name: string, description: string, currentValue: unknown,

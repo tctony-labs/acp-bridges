@@ -6,6 +6,7 @@ import { Auth, authMethods } from './auth'
 import { builtinCommands, Commands } from './commands'
 import { Options } from './options'
 import { Session } from './session'
+import { AutoTitle } from './title'
 
 const info = { name: '@tctony/codex-acp', title: 'Codex', version }
 
@@ -13,15 +14,20 @@ function unknown(method: string) {
   return { error: { code: -32601, message: '"Method not found": ' + method, data: { method } } }
 }
 
+function sessionTitle(thread: Wire): string | null {
+  return thread.name?.trim() || thread.preview?.trim().split(/[\r\n]/, 1)[0].trimEnd() || null
+}
+
 function sessionInfo(thread: Wire) {
   return {
-    sessionId: thread.id, cwd: thread.cwd, title: thread.name || null,
+    sessionId: thread.id, cwd: thread.cwd, title: sessionTitle(thread),
     updatedAt: new Date(thread.updatedAt * 1000).toISOString()
   }
 }
 
 export class Adapter {
   private sessions = new Map<string, Session>()
+  private titles = new Map<string, AutoTitle>()
   private loading = new Map<string, Wire[]>()
   private server = new AppServer(frame => this.receive(frame), () => this.lost())
   private version = 0
@@ -46,6 +52,8 @@ export class Adapter {
       void this.auth.status(true).catch(() => console.error('codex-acp: account refresh failed'))
     }
     if (!id) return
+    const title = this.titles.get(id)
+    if (title) return title.event(frame)
     const queue = this.loading.get(id)
     if (queue) queue.push(frame)
     else this.sessions.get(id)?.event(frame)
@@ -111,7 +119,7 @@ export class Adapter {
       setup)
   }
 
-  private async setup(method: string, p: Wire): Promise<Response> {
+  private async setup(method: string, p: Wire, chatGPT: boolean): Promise<Response> {
     const fresh = method === 'session/new'
     const fork = method === 'session/fork'
     if (!isAbsolute(p.cwd ?? '') || (!fresh && !p.sessionId)) {
@@ -154,22 +162,29 @@ export class Adapter {
       const [options, availableCommands] = await Promise.all([
         this.options(setup), commands.available()
       ])
+      const title = fresh && !thread.name
+        ? new AutoTitle(this.server, this.titles, id, cwds[0], setup.modelProvider, chatGPT)
+        : undefined
       const session = new Session(id, options, this.client, this.server, this.version,
         this.version === 1 && (this.clientInfo.name === 'agent-shell'
           || !!this.capabilities.session?.push),
-        !!this.capabilities.elicitation?.form, roots, commands)
+        !!this.capabilities.elicitation?.form, roots, commands, title)
       this.sessions.get(id)?.close()
       this.sessions.set(id, session)
       const replay = method === 'session/load' || p.replayFrom?.type === 'start'
       session.restore(thread.turns ?? [], replay)
-      if (restore && this.version === 2) {
-        if (replay) session.update({ sessionUpdate: 'replay_complete' })
-        session.update({ sessionUpdate: 'session_info_update', title: thread.name ?? null,
-          _meta: null })
-        session.update({ sessionUpdate: 'session_info_update',
-          _meta: { codex: { threadStatus: thread.status } } })
-        session.update({ sessionUpdate: 'state_update',
-          state: thread.status?.type === 'active' ? 'running' : 'idle', background: [] })
+      if (restore) {
+        const title = sessionTitle(thread)
+        if (this.version === 2) {
+          if (replay) session.update({ sessionUpdate: 'replay_complete' })
+          session.update({ sessionUpdate: 'session_info_update', title, _meta: null })
+          session.update({ sessionUpdate: 'session_info_update',
+            _meta: { codex: { threadStatus: thread.status } } })
+          session.update({ sessionUpdate: 'state_update',
+            state: thread.status?.type === 'active' ? 'running' : 'idle', background: [] })
+        } else if (title) {
+          session.update({ sessionUpdate: 'session_info_update', title })
+        }
       }
       setImmediate(() => {
         if (this.sessions.get(id) !== session) return
@@ -224,15 +239,20 @@ export class Adapter {
         case 'session/new':
         case 'session/load':
         case 'session/resume':
-        case 'session/fork':
-          if ((await this.auth.status()).result.state === 'unauthenticated') {
+        case 'session/fork': {
+          const { result, legacy } = await this.auth.status()
+          let chatGPT = legacy.type === 'chat-gpt'
+          if (result.state === 'unauthenticated') {
             if (!this.defaultAuth) return failure(-32002, 'Authentication required')
             const login = await this.auth.login(this.defaultAuth, this.capabilities)
             if ('error' in login) return login
+            chatGPT = this.defaultAuth.methodId !== 'api-key'
           }
-          return await this.setup(method, p)
+          return await this.setup(method, p, chatGPT)
+        }
         case 'session/set_title':
         case '_session/rename':
+          this.sessions.get(threadId)?.autoTitle?.cancel()
           await this.server.call('thread/name/set', { threadId, name: p.title ?? p.name })
           return { result: {} }
         case 'session/close':

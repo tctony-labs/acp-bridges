@@ -73,6 +73,34 @@ for (const version of [1, 2]) {
   })
 }
 
+test('Codex lists explicit names or the first nonempty line of the preview', async t => {
+  const a = await fixture(t)
+  await a.request('initialize', initialize(1))
+  const page = a.results['thread/list']
+  const [thread] = page.data
+  page.data = [
+    { ...thread, name: null, preview: '\n  为什么没有分页？  \r\nMore details' },
+    { ...thread, id: 'named', name: 'Custom', preview: 'Question' },
+    { ...thread, id: 'blank', name: '   ', preview: '  \n' }
+  ]
+  const list = await a.request('session/list', { cwd: a.home })
+  assert.deepEqual(list.result.sessions.map(s => s.title), ['为什么没有分页？', 'Custom', null])
+})
+
+for (const [version, method] of [[1, 'load'], [1, 'resume'], [2, 'resume']]) {
+  test('Codex v' + version + ' restores the preview title on session/' + method, async t => {
+    const a = await fixture(t)
+    await a.request('initialize', initialize(version))
+    const thread = a.results['thread/resume'].thread
+    thread.name = null
+    thread.preview = 'Question\nDetails'
+    const reply = await a.request('session/' + method, { cwd: a.home, sessionId })
+    assert.ok(reply.result, JSON.stringify(reply.error))
+    const titles = updates(a).filter(u => u.sessionUpdate === 'session_info_update' && 'title' in u)
+    assert.deepEqual(titles.map(u => u.title), ['Question'])
+  })
+}
+
 test('Agent Shell loads history with an appended system prompt', async t => {
   const a = await fixture(t)
   await a.request('initialize', initialize(1))

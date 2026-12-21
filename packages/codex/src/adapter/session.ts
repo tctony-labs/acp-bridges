@@ -5,6 +5,7 @@ import type { AppServer, Wire } from '../app-server/client'
 import { Commands, parseCommand } from './commands'
 import { Interactions, replies } from './interactions'
 import { Options } from './options'
+import type { AutoTitle } from './title'
 import { toolProgress, toolUpdates } from './tools'
 import { promptUsage } from './usage'
 
@@ -50,7 +51,8 @@ export class Session {
     private pushEnabled: boolean,
     forms: boolean,
     private roots: string[],
-    private commands: Commands
+    private commands: Commands,
+    readonly autoTitle?: AutoTitle
   ) {
     this.push = new Push(client, id)
     this.forms = new Interactions(id, client, server, forms, text => {
@@ -261,6 +263,7 @@ export class Session {
         break
       }
       case 'thread/name/updated':
+        this.autoTitle?.cancel()
         this.update({ sessionUpdate: 'session_info_update', title: p.threadName })
         break
       case 'turn/completed': {
@@ -328,6 +331,7 @@ export class Session {
     if (command && !command.method) {
       const { name, arg, usage } = command
       try {
+        if (name === 'rename' && !usage) this.autoTitle?.cancel()
         const text = usage ?? await this.commands.run(name, arg, this.options)
         if (name === 'plan' && !usage) {
           this.update({ sessionUpdate: 'config_option_update',
@@ -370,6 +374,7 @@ export class Session {
       ? this.server.call(command.method, { threadId: this.id, ...command.params })
       : this.server.call('turn/start', { ...params, ...this.options.turn(this.roots) })
     void start.then(({ turn }) => {
+      if (!command && turn && !prompt.cancelled) this.autoTitle?.start(blocks, this.options)
       // Compaction only reports its turn ID in turn/started.
       if (this.local === prompt && turn) {
         this.turn = turn.id
@@ -400,6 +405,7 @@ export class Session {
 
   close() {
     this.closed = true
+    this.autoTitle?.cancel()
     this.failInsertions()
     this.forms.close()
     this.push.close()

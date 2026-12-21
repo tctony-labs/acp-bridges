@@ -30,3 +30,9 @@ Each client starts its own adapter. If the control socket is missing or refuses 
 Agent Shell receives live external turns through `session/push`. Clients using ACP v2 receive session updates directly. Reopen a conversation to replay history or recover pending questions. Use an explicit cancel action to interrupt a turn.
 
 The adapter uses the shared server’s configuration. Process-level overrides, custom gateway changes and per-client MCP server configurations are unsupported.
+
+## Session titles
+
+For a new unnamed session, the adapter uses the first text prompt to generate a title in the background. This adds one model request in a temporary, read-only session with tools disabled. With a ChatGPT login and the OpenAI provider, the adapter prefers `gpt-6-luna` at low reasoning effort when available. Otherwise it uses the session model.
+
+Codex saves the title on the original session so other clients can see it. Use `/rename` to choose your own title. Sessions without a name display the first nonempty line of the preview. Loading a saved session does not trigger title generation.
