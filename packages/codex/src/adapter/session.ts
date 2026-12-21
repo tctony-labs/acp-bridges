@@ -264,7 +264,10 @@ export class Session {
     if (this.turn) {
       try {
         await this.server.call('turn/steer', { ...params, expectedTurnId: this.turn })
-        return this.version === 2 ? pending : { result: { stopReason: 'end_turn' } }
+        if (this.version === 2) return pending
+        // Agent Shell interrupts the running turn if steering lacks an outcome.
+        if (steer) return { result: { outcome: 'injected' } }
+        return { result: { stopReason: 'end_turn' } }
       } catch {
         this.insertions.delete(messageId)
         this.own.delete(messageId)

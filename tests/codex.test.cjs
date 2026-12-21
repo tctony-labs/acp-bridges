@@ -173,6 +173,37 @@ function answer(id, value = 'A', title = 'Q') {
   return { type: 'userMessage', id: 'answer-' + id, content: [{ type: 'text', text }] }
 }
 
+test('Agent Shell can steer past an async question without ending the turn', async t => {
+  const a = await open(t)
+  const response = a.request('session/prompt', prompt)
+  await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+  a.notify('turn/started', { turn })
+  a.notify('item/completed', { item: question('ask') })
+  const form = await a.wait(() => next(a, 'elicitation/create')[0])
+
+  const reply = await a.request('_session/steering', {
+    sessionId, prompt: [{ type: 'text', text: 'Proceed' }],
+    _meta: { steering: { idleBehavior: 'promptRequired' } }
+  })
+  assert.deepEqual(reply.result, { outcome: 'injected' })
+  const steer = a.backend.find(f => f.method === 'turn/steer')
+  assert.equal(steer.params.expectedTurnId, turn.id)
+  assert.equal(steer.params.input[0].text, 'Proceed')
+  const item = { ...user, clientId: steer.params.clientUserMessageId, content: steer.params.input }
+  a.notify('item/completed', { item })
+  a.notify('item/completed', { item: agent })
+  await a.wait(() => text(a, 'agent_message_chunk').includes('Reply'))
+  assert.deepEqual(queries(a), [])
+  assert.equal(next(a, 'session/push').length, 0)
+  assert.equal(next(a, '$/cancel_request').length, 0)
+
+  a.notify('turn/completed', { turn: ended })
+  assert.equal((await response).result.stopReason, 'end_turn')
+  assert.deepEqual(next(a, '$/cancel_request').map(f => f.params.requestId), [form.id])
+  assert.deepEqual(a.backend.filter(f => f.method?.startsWith('turn/')).map(f => f.method),
+    ['turn/start', 'turn/steer'])
+})
+
 test('Agent Shell shows terminal answers immediately without echoing its own form', async t => {
   const a = await open(t)
   const response = a.request('session/prompt', prompt)
