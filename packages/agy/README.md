@@ -29,6 +29,8 @@ Closing the editor detaches it from the conversation. Use the client's cancel ac
 
 Live external turns use the `session/push` extension. A client that lacks push support can reload the session to see new messages. Clients that support form elicitation can answer questions. Answering elsewhere withdraws the corresponding request via `$/cancel_request`.
 
+In Agent Shell and other clients that support `_session/steering`, you can send follow-up instructions during a running turn. The model receives them on its next call. If a question or permission request is blocking the turn, respond to it separately.
+
 The adapter uses ACP v1 and the server's existing `oauth-personal` login. The server controls permissions. Changing the session's planning mode does not override a global approval policy. This adapter does not accept standalone `agy acp` startup flags.
 
 ## Check quota

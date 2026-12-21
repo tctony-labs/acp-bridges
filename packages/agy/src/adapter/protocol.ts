@@ -48,6 +48,7 @@ export class Adapter {
     return {
       result: {
         protocolVersion: 1,
+        _meta: { steering: { supported: true } },
         agentInfo: { name: 'agy-shared-server', version: endpoint.version || '1.6.1' },
         agentCapabilities: {
           loadSession: true,
@@ -210,7 +211,8 @@ export class Adapter {
       if (!session) return failure(-32000, 'Session unavailable')
       switch (method) {
         case 'session/prompt':
-          return await session.prompt(params.prompt)
+        case '_session/steering':
+          return await session.prompt(params.prompt, method === '_session/steering')
         case 'session/cancel':
           await session.cancel()
           return { result: {} }
