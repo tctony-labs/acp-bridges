@@ -12,6 +12,18 @@ test('rejects missing, reordered, changed and duplicated frames', () => {
   assert.throws(() => compare([...baseline, baseline.at(-1)]))
 })
 
+test('only the three parallel metadata requests can arrive in any order', () => {
+  const frames = structuredClone(baseline)
+  const index = frames.findIndex(f => f.rpc?.method === 'GetAvailableModels')
+  const group = frames.slice(index, index + 3)
+  frames.splice(index, 3, group[2], group[0], group[1])
+  compare(frames)
+  frames[index] = group[1]
+  assert.throws(() => compare(frames))
+  frames.splice(index - 1, 4, ...group, baseline[index - 1])
+  assert.throws(() => compare(frames))
+})
+
 test('native 1.6.1 negotiates v1 and advertises additional standalone capabilities', () => {
   const native = require('./fixtures/agy-native.json')
   const standalone = native.response.result
