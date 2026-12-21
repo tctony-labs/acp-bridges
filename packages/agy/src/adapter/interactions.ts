@@ -1,6 +1,45 @@
 import type { Wire } from '../shared-server/connect'
 import { extractToolInfo, interactionKey, uriToPath } from './tools'
 
+// Shared Server 1.6.1 CascadeUserInteraction variants with a boolean confirm reply.
+// Deploy needs a deployment target, and searchWeb is a tool step only.
+const confirmations = new Set([
+  'openBrowserUrl', 'runExtensionCode', 'executeBrowserJavascript',
+  'captureBrowserScreenshot', 'clickBrowserPixel', 'browserAction',
+  'openBrowserSetup', 'confirmBrowserSetup', 'sendCommandInput',
+  'readUrlContent', 'mcp', 'approvalInteraction'
+])
+
+// PermissionResource targets can be bare domains, even on a generic step.
+const networkActions = new Set([
+  'read_url', 'execute_url', 'download_url', 'search_web', 'read_url_content', 'open_browser_url'
+])
+
+function networkApproval(step: Wire, kind: string) {
+  if (!['permission', 'readUrlContent', 'openBrowserUrl', 'approvalInteraction'].includes(kind)) {
+    return
+  }
+  const permission = step.requestedInteraction.permission
+  const { action, target } = permission?.resource ?? {}
+  const search = step.searchWeb
+  const url = step.readUrlContent?.url || step.openBrowserUrl?.url
+  const isSearch = search || step.type === 'CORTEX_STEP_TYPE_SEARCH_WEB'
+  const isRead = kind === 'readUrlContent' || step.type === 'CORTEX_STEP_TYPE_READ_URL_CONTENT'
+  const isOpen = kind === 'openBrowserUrl' || step.type === 'CORTEX_STEP_TYPE_OPEN_BROWSER_URL'
+  const networkResource = networkActions.has(action) || /^https?:\/\//i.test(target)
+  if (!isSearch && !isRead && !isOpen && !url && !networkResource) return
+
+  const fallback = isSearch ? 'Search web' : isOpen ? 'Open URL' : 'Read URL'
+  const targets = [target, url, search?.query, search?.domain].filter(Boolean)
+  const summary = !targets.length && step.metadata?.toolSummary
+  const description = permission?.actionDescription || action || summary || fallback
+  const details = [...new Set(targets)].filter(value => !description.includes(value))
+  return {
+    title: [description, ...details].join(' '),
+    rawInput: { action, target, url, query: search?.query, domain: search?.domain }
+  }
+}
+
 type Question = {
   question: string
   options?: { id: string; text: string }[]
@@ -35,12 +74,21 @@ export function buildInteractionRequest(sessionId: string, step: Wire, index: nu
   const kindKey = interactionKey(req)
   if (!kindKey) return null
   const spec = req[kindKey]
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null
   const tool = extractToolInfo(step, index)
 
   if (kindKey === 'askQuestion' || kindKey === 'elicitation') {
     const params: Wire = { sessionId, toolCallId: tool.toolCallId, mode: 'form' }
     if (kindKey === 'askQuestion') {
       if (!Array.isArray(spec.questions) || !spec.questions.length) return null
+      for (const question of spec.questions) {
+        if (typeof question?.question !== 'string') return null
+        if (question.options == null) continue
+        if (!Array.isArray(question.options)) return null
+        for (const option of question.options) {
+          if (typeof option?.id !== 'string' || typeof option.text !== 'string') return null
+        }
+      }
       params.message = tool.title
       params.requestedSchema = questionSchema(spec.questions)
     } else {
@@ -56,8 +104,18 @@ export function buildInteractionRequest(sessionId: string, step: Wire, index: nu
     return { method: 'elicitation/create', params }
   }
 
-  let title = tool.title
+  const scoped = kindKey === 'permission' || kindKey === 'filePermission'
+  if (!scoped && kindKey !== 'runCommand' && !confirmations.has(kindKey)) return null
+
   if (kindKey === 'permission') {
+    const fields = [spec.actionDescription, spec.resource?.action, spec.resource?.target]
+    if (fields.some(value => value != null && typeof value !== 'string')) return null
+  }
+  const network = networkApproval(step, kindKey)
+  let title = tool.title
+  if (network) {
+    title = network.title
+  } else if (kindKey === 'permission') {
     const desc =
       spec.actionDescription ||
       [spec.resource?.action, spec.resource?.target].filter(Boolean).join(' ')
@@ -67,7 +125,7 @@ export function buildInteractionRequest(sessionId: string, step: Wire, index: nu
   }
 
   const options = [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }]
-  if (kindKey === 'permission' || kindKey === 'filePermission') {
+  if (!network && scoped) {
     options.push({ optionId: 'allow_always', name: 'Allow for session', kind: 'allow_always' })
   }
   options.push({ optionId: 'reject_once', name: 'Reject', kind: 'reject_once' })
@@ -75,10 +133,11 @@ export function buildInteractionRequest(sessionId: string, step: Wire, index: nu
   const toolCall: Wire = {
     toolCallId: tool.toolCallId,
     title,
-    kind: tool.kind,
+    kind: network ? 'fetch' : tool.kind,
     status: 'pending'
   }
-  if (tool.rawInput) toolCall.rawInput = tool.rawInput
+  if (network) toolCall.rawInput = network.rawInput
+  else if (tool.rawInput) toolCall.rawInput = tool.rawInput
   if (tool.locations) toolCall.locations = tool.locations
 
   return { method: 'session/request_permission', params: { sessionId, toolCall, options } }
@@ -109,7 +168,8 @@ export function buildInteractionReply(
   step: Wire,
   index: number,
   trajectoryId: string,
-  result: Wire
+  result: Wire,
+  options: { optionId: string }[] | undefined
 ) {
   const req = step?.requestedInteraction
   const kindKey = interactionKey(req)
@@ -139,11 +199,8 @@ export function buildInteractionReply(
 
   const outcome = result?.outcome
   const selected = outcome?.outcome === 'selected' ? outcome.optionId : null
-  if (outcome?.outcome !== 'cancelled') {
-    if (!['allow_once', 'allow_always', 'reject_once'].includes(selected)) return null
-    if (selected === 'allow_always' && !['permission', 'filePermission'].includes(kindKey)) {
-      return null
-    }
+  if (outcome?.outcome !== 'cancelled' && !options?.some(o => o.optionId === selected)) {
+    return null
   }
   const allow = selected === 'allow_once' || selected === 'allow_always'
   const scope =
@@ -170,6 +227,7 @@ export function buildInteractionReply(
       break
     }
     default:
+      if (!confirmations.has(kindKey)) return null
       interaction[kindKey] = { confirm: allow }
       break
   }

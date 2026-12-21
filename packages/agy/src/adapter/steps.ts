@@ -80,6 +80,17 @@ export function createStepTracker() {
     const type = step.type || st.type
     st.type = type
 
+    // Interaction lifetime is independent of which steps have a visible tool update.
+    const kind = step.status === 'CORTEX_STEP_STATUS_WAITING'
+      ? interactionKey(step.requestedInteraction)
+      : null
+    const key = kind ? index + ':' + kind : null
+    if (st.waitingKey !== key) {
+      if (st.waitingKey) interactionResolved = { key: st.waitingKey }
+      if (key && kind) interactionNeeded = { index, step, key, kind }
+      st.waitingKey = key
+    }
+
     if (SKIP_STEP_TYPES.has(type)) {
       return { updates, interactionNeeded, interactionResolved }
     }
@@ -210,23 +221,6 @@ export function createStepTracker() {
         if (tool.locations) payload.locations = tool.locations
         updates.push(payload)
       }
-    }
-
-    const reqKey =
-      step.status === 'CORTEX_STEP_STATUS_WAITING'
-        ? interactionKey(step.requestedInteraction)
-        : null
-    if (reqKey) {
-      const interactionId = index + ':' + reqKey
-      if (st.waitingKey !== interactionId) {
-        if (st.waitingKey) interactionResolved = { key: st.waitingKey }
-        st.waitingKey = interactionId
-        interactionNeeded = { index, step, key: interactionId }
-      }
-    } else if (st.waitingKey) {
-      const prevKey = st.waitingKey
-      st.waitingKey = null
-      interactionResolved = { key: prevKey }
     }
 
     return { updates, interactionNeeded, interactionResolved }

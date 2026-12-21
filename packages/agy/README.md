@@ -33,6 +33,14 @@ In Agent Shell and other clients that support `_session/steering`, you can send 
 
 The adapter uses ACP v1 and the server's existing `oauth-personal` login. The server controls permissions. Changing the session's planning mode does not override a global approval policy. This adapter does not accept standalone `agy acp` startup flags.
 
+## Network approvals and unsupported requests
+
+The editor asks for permission only when the Shared Server sends a waiting interaction. Search and URL tool updates alone never prompt. Shared Server 1.6.1 has a dedicated `readUrlContent` confirmation. A `searchWeb` step can carry a generic permission or confirmation request. It has no dedicated search approval.
+
+Network prompts show the available action and target, such as a domain, URL or search query. You can allow once or reject. Cancelling the prompt also denies that request. These choices do not grant session access.
+
+If the adapter cannot handle a request, it leaves it unanswered. Check the CLI or Remote Control to resolve it. The adapter reports the interaction type on stderr once per pending request, omitting arguments and reply contents. Repeated updates do not reopen a pending prompt. Answers arriving after another client resolves the request are ignored.
+
 ## Images and embedded text
 
 Send one or more images with or without text, including during `_session/steering`. Both ACP `image` and `resource.blob` require an image MIME type and base64 data. The adapter accepts PNG, JPEG, WebP and GIF. An invalid encoding or unsupported attachment type rejects the entire message before delivery.

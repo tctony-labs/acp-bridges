@@ -73,7 +73,7 @@ export function extractToolInfo(step: Wire, index: number) {
   let locations
 
   const ask = step.requestedInteraction?.askQuestion || step.askQuestion
-  if (ask?.questions?.length) {
+  if (Array.isArray(ask?.questions) && ask.questions[0]?.question) {
     title = ask.questions.length === 1 ? ask.questions[0].question : 'Questions'
     rawInput = { questions: ask.questions }
   } else if (type === 'CORTEX_STEP_TYPE_RUN_COMMAND' || step.runCommand) {
@@ -192,9 +192,8 @@ export function extractToolInfo(step: Wire, index: number) {
 }
 
 export function interactionKey(req: Wire) {
-  if (!req || typeof req !== 'object') return null
-  for (const key of Object.keys(req)) {
-    if (req[key] !== undefined && req[key] !== null) return key
-  }
-  return null
+  if (req == null) return null
+  // RequestedInteraction is a protobuf oneof. Never pick an arbitrary variant.
+  const keys = Object.keys(req).filter(key => req[key] != null)
+  return keys.length === 1 && keys[0] ? keys[0] : 'requestedInteraction'
 }

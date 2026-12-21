@@ -10,7 +10,7 @@ import { buildInteractionReply, buildInteractionRequest } from './interactions'
 import { promptBlocksToMessage } from './turns'
 import { readQuota } from './usage'
 
-type Interaction = { index: number; step: Wire; key: string }
+type Interaction = { index: number; step: Wire; key: string; kind: string }
 type Prompt = {
   finish: (result: Response) => void
   started: boolean
@@ -261,20 +261,28 @@ export class Session {
     return { updates, interactions }
   }
 
-  private ask({ key, step, index }: Interaction) {
+  private ask({ key, step, index, kind }: Interaction) {
     const request = buildInteractionRequest(this.id, step, index)
-    if (!request || (request.method === 'elicitation/create' && !this.forms)) return
+    const label = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(kind) ? kind : 'requestedInteraction'
+    if (!request || (request.method === 'elicitation/create' && !this.forms)) {
+      console.error('agy-acp: unsupported interaction (%s) at step %d', label, index)
+      return
+    }
     const id = this.client.request(request.method, request.params, (response) => {
       this.pending.delete(key)
-      if ('error' in response) return
+      if ('error' in response) {
+        console.error('agy-acp: client could not handle interaction (%s)', label)
+        return
+      }
       const interaction = buildInteractionReply(
         step,
         index,
         this.trajectory,
-        response.result as Wire
+        response.result as Wire,
+        request.params.options
       )
       if (!interaction) {
-        console.error('agy-acp: invalid interaction reply ignored')
+        console.error('agy-acp: invalid interaction reply ignored (%s)', label)
         return
       }
       void this.server
@@ -282,7 +290,7 @@ export class Session {
           cascadeId: this.id,
           interaction
         })
-        .catch(() => console.error('agy-acp: interaction rejected or already resolved'))
+        .catch(() => console.error('agy-acp: interaction rejected or resolved (%s)', label))
     })
     this.pending.set(key, id)
   }
