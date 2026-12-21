@@ -73,6 +73,9 @@ export class Session {
 
   private emit(update: Wire) {
     if (this.restoring || !this.pushEnabled) return this.update(update)
+    // Tools can finish after an interrupted turn. Update the tool without
+    // opening a push that has no remaining turn/completed to close it.
+    if (!this.local && !this.turn) return this.update(update)
     // Agent Shell ignores user chunks while session/prompt is pending. End its
     // local response before opening the push, even when several events coalesce.
     if (this.local && update.sessionUpdate === 'user_message_chunk') {
@@ -246,6 +249,13 @@ export class Session {
         break
       }
     }
+  }
+
+  steer(p: Wire): Promise<Response> {
+    if (!this.turn && p._meta?.steering?.idleBehavior === 'promptRequired') {
+      return Promise.resolve({ result: { outcome: 'promptRequired', reason: 'noRunningTurn' } })
+    }
+    return this.prompt(p.prompt, true, p.idempotencyKey)
   }
 
   prompt(blocks: Wire[], steer = false, key?: string): Promise<Response> {

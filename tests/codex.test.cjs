@@ -406,3 +406,46 @@ test('v2 acknowledges insertion once, including simultaneous retries and history
   assert.deepEqual((await a.request('session/prompt', params)).result, { messageId })
   assert.equal(a.backend.filter(f => f.method === 'turn/start').length, 1)
 })
+
+for (const external of [false, true]) {
+  const source = external ? 'pushed' : 'local'
+  test('late command completion after interrupt keeps ' + source + ' turn idle', async t => {
+    const a = await open(t)
+    let pending
+    if (!external) {
+      pending = a.request('session/prompt', prompt)
+      await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+    }
+    a.notify('turn/started', { turn })
+    const item = { type: 'commandExecution', id: 'slow', command: 'sleep 3' }
+    a.notify('item/started', { item })
+    await a.wait(() => updates(a).some(u => u.toolCallId === item.id))
+    a.send({ method: 'session/cancel', params: { sessionId } })
+    await a.wait(() => a.backend.some(f => f.method === 'turn/interrupt'))
+    a.notify('turn/completed', { turn: { ...ended, status: 'interrupted' } })
+    if (external) {
+      await a.wait(() => updates(a).some(u => u.sessionUpdate === 'session_push_end'))
+      a.send({ id: next(a, 'session/push')[0].id, result: {} })
+    } else {
+      assert.equal((await pending).result.stopReason, 'cancelled')
+    }
+    a.notify('item/completed', { item: { ...item, status: 'completed', exitCode: 0 } })
+    await a.wait(() => updates(a).some(u => u.toolCallId === item.id && u.status === 'completed'))
+    assert.equal(next(a, 'session/push').length, external ? 1 : 0)
+    const again = a.request('session/prompt', prompt)
+    const expectedStarts = external ? 1 : 2
+    await a.wait(() => a.backend.filter(f => f.method === 'turn/start').length === expectedStarts)
+    a.notify('turn/completed', { turn: ended })
+    assert.equal((await again).result.stopReason, 'end_turn')
+  })
+}
+
+test('Agent Shell owns idle steering fallback after cancellation', async t => {
+  const a = await open(t)
+  const p = { ...prompt, _meta: { steering: { idleBehavior: 'promptRequired' } } }
+  a.send({ method: '_session/steering', id: 901, params: p })
+  const frame = await a.wait(() => a.backend.find(f => f.method === 'turn/start')
+    || a.frames.find(f => f.id === 901))
+  assert.deepEqual(frame.result, { outcome: 'promptRequired', reason: 'noRunningTurn' })
+  assert.ok(!a.backend.some(f => f.method === 'turn/start'))
+})

@@ -256,9 +256,8 @@ export class Adapter {
         case 'session/cancel':
           await session.cancel()
           return { result: {} }
-        case 'session/prompt':
-        case '_session/steering':
-          return await session.prompt(p.prompt, method === '_session/steering', p.idempotencyKey)
+        case 'session/prompt': return await session.prompt(p.prompt, false, p.idempotencyKey)
+        case '_session/steering': return await session.steer(p)
         case 'session/set_config_option':
         case 'session/set_mode':
         case 'session/set_model': {
