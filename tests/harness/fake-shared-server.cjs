@@ -337,12 +337,13 @@ function createFakeSharedServer(home, opts = {}) {
       status: 'CORTEX_STEP_STATUS_DONE',
       userInput: {
         items: body.items || [{ text }],
+        media: body.media,
         clientMessageId: body.clientMessageId
       }
     })
     sendStepsUpdate(conv, [userIdx], { status: 'CASCADE_RUN_STATUS_RUNNING' })
 
-    if (text === 'hold') {
+    if (text === 'hold' || body.deliveryStrategy === 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION') {
       return
     }
     if (text === 'ask?' || text === 'form?') {

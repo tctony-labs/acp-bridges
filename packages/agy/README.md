@@ -33,6 +33,16 @@ In Agent Shell and other clients that support `_session/steering`, you can send 
 
 The adapter uses ACP v1 and the server's existing `oauth-personal` login. The server controls permissions. Changing the session's planning mode does not override a global approval policy. This adapter does not accept standalone `agy acp` startup flags.
 
+## Images and embedded text
+
+Send one or more images with or without text, including during `_session/steering`. Both ACP `image` and `resource.blob` require an image MIME type and base64 data. The adapter accepts PNG, JPEG, WebP and GIF. An invalid encoding or unsupported attachment type rejects the entire message before delivery.
+
+The Shared Server receives text and images in separate lists. Each list preserves its own order. Embedded `resource.text` contributes its text directly. Only a text-only `/usage` prompt runs the quota command.
+
+For prompts and steering, a `resource_link` with a local `file:` URI sends the image bytes when its extension or MIME type identifies a supported image. The adapter checks the file header. Missing, unreadable or invalid images reject the whole message. Other files and remote links remain `@` references. Paths in plain text are never opened.
+
+Other clients can see inline user images live and when loading history. The adapter reads image bytes returned in `userInput.media` or `userInput.images` and skips missing or malformed images. It does not open URIs from live updates or history.
+
 ## Check quota
 
 Run `agy-acp usage` to print account quota and reset times in Markdown. It asks the Shared Server to refresh the quota without opening a conversation. The five-second timeout includes server startup. If the query fails, the command exits with a nonzero status and leaves standard output empty.

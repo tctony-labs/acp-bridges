@@ -301,12 +301,14 @@ export class Session {
   async prompt(blocks: Wire[], steer = false): Promise<Response> {
     if (!steer && (this.local || this.running)) return failure(-32000, 'Session busy')
     if (!Array.isArray(blocks)) return failure(-32602, 'Empty prompt')
-    const { items, media, plainText } = promptBlocksToMessage(blocks)
+    const message = promptBlocksToMessage(blocks)
+    if (message.error !== undefined) return failure(-32602, message.error)
+    const { items, media, plainText } = message
     if (!items.length && !media.length) return failure(-32602, 'Empty prompt')
     if (steer && (!this.running || this.cancelling)) {
       return { result: { outcome: 'promptRequired' } }
     }
-    if (!steer && plainText.trim() === '/usage') {
+    if (!steer && blocks.every(b => b?.type === 'text') && plainText.trim() === '/usage') {
       const text = await readQuota(this.server, this.usage)
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
       return { result: { stopReason: 'end_turn' } }

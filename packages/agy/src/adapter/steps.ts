@@ -1,5 +1,7 @@
+import { hash } from 'node:crypto'
 import type { Wire } from '../shared-server/connect'
 import { extractToolInfo, extractUserText, interactionKey } from './tools'
+import { inlineImage } from './turns'
 
 const SKIP_STEP_TYPES = new Set([
   'CORTEX_STEP_TYPE_UNSPECIFIED',
@@ -17,6 +19,29 @@ const SKIP_STEP_TYPES = new Set([
   'CORTEX_STEP_TYPE_CODE_ACKNOWLEDGEMENT'
 ])
 
+function newImages(input: Wire, emitted: Set<string>) {
+  const images = []
+  for (const field of ['media', 'images']) {
+    if (!Array.isArray(input?.[field])) continue
+    // The two fields may mirror one another. Count equal attachments within each
+    // field separately and retain only digests between snapshots.
+    const counts = new Map<string, number>()
+    for (const item of input[field]) {
+      const data = field === 'media' ? item?.inlineData : item?.base64Data
+      const image = inlineImage(item?.mimeType, data)
+      if (!image) continue
+      const digest = hash('sha256', image.data)
+      const count = (counts.get(digest) ?? 0) + 1
+      counts.set(digest, count)
+      const key = digest + ':' + count
+      if (emitted.has(key)) continue
+      emitted.add(key)
+      images.push(image)
+    }
+  }
+  return images
+}
+
 export function createStepTracker() {
   const states = new Map<number, ReturnType<typeof newState>>()
   let lastUsageKey = ''
@@ -25,6 +50,7 @@ export function createStepTracker() {
     return {
       type: '',
       userText: '',
+      images: new Set<string>(),
       thinking: '',
       response: '',
       notifyText: '',
@@ -68,6 +94,12 @@ export function createStepTracker() {
             sessionUpdate: 'user_message_chunk',
             content: { type: 'text', text: delta }
           })
+        }
+      }
+      const images = newImages(step.userInput, st.images)
+      if (!seedOnly && !suppressUserMessage) {
+        for (const content of images) {
+          updates.push({ sessionUpdate: 'user_message_chunk', content })
         }
       }
       return { updates, interactionNeeded, interactionResolved }
