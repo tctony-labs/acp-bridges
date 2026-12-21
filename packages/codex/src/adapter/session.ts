@@ -5,6 +5,8 @@ import type { AppServer, Wire } from '../app-server/client'
 import { Commands, parseCommand } from './commands'
 import { Interactions, replies } from './interactions'
 import { Options } from './options'
+import { toolProgress, toolUpdates } from './tools'
+import { promptUsage } from './usage'
 
 function input(block: Wire) {
   if (block.type === 'image') {
@@ -29,8 +31,11 @@ export class Session {
   private keyed = new Map<string, Promise<Response>>()
   private insertions = new Map<string, Prompt['finish']>()
   private seen = new Set<string>()
+  private toolTurns = new Map<string, string>()
   private text = new Map<string, string>()
   private turn?: string
+  private usageBaseline?: Wire
+  private turnUsage?: Wire
   private local?: Prompt
   private cancelling = false
   private restoring = false
@@ -88,7 +93,7 @@ export class Session {
     else this.append([update], true)
   }
 
-  private message(item: Wire, done: boolean, replay: boolean) {
+  private message(item: Wire, done: boolean, replay: boolean, turnId?: string) {
     const key = item.type + ':' + item.id
     if (this.seen.has(key)) return
     if (item.type === 'userMessage') {
@@ -134,21 +139,28 @@ export class Session {
       this.seen.add(key)
       const text = item.type === 'exitedReviewMode' ? item.review : 'Context compacted.'
       this.chunk('agent_message_chunk', item.id, text)
-    } else if (['commandExecution', 'fileChange', 'mcpToolCall'].includes(item.type)) {
-      const first = !this.seen.has('start:' + key)
-      if (!first && !done) return
-      this.seen.add('start:' + key)
-      if (done) this.seen.add(key)
-      this.emit({
-        sessionUpdate: first ? 'tool_call' : 'tool_call_update', toolCallId: item.id,
-        title: item.command || item.tool || 'Edit files',
-        kind: item.type === 'commandExecution' ? 'execute'
-          : item.type === 'fileChange' ? 'edit' : 'other',
-        status: !done ? 'in_progress' : item.status === 'failed' ? 'failed' : 'completed',
-        rawInput: item, rawOutput: item.aggregatedOutput ?? item.result,
-        content: item.aggregatedOutput ? [{ type: 'content',
-          content: { type: 'text', text: item.aggregatedOutput } }] : undefined
-      })
+    } else {
+      this.tool(item, done, turnId)
+    }
+  }
+
+  private tool(item: Wire, done: boolean, turnId = this.turn, late = false) {
+    const key = item.type + ':' + item.id
+    const owner = this.toolTurns.get(key)
+    if (this.seen.has(key) || (owner && (!done || owner !== turnId))) return
+    const first = !owner
+    if (late && first) return
+    const updates = toolUpdates(item, first, done, this.version)
+    if (!updates.length) return
+    if (done || item.type === 'imageView') {
+      this.toolTurns.delete(key)
+      this.seen.add(key)
+    } else if (turnId) {
+      this.toolTurns.set(key, turnId)
+    }
+    for (const update of updates) {
+      if (late) this.update(update)
+      else this.emit(update)
     }
   }
 
@@ -189,12 +201,21 @@ export class Session {
       this.forms.request(frame)
       return
     }
+    // After interruption a command can finish during the next turn. Only
+    // settle a previously announced tool, never restart the completed turn.
+    if (p.turnId && this.seen.has('turn:' + p.turnId) && method.startsWith('item/')) {
+      if (method === 'item/completed') this.tool(p.item, true, p.turnId, true)
+      return
+    }
     switch (method) {
       case 'serverRequest/resolved':
         this.forms.resolve(p.requestId)
         break
       case 'turn/started':
         this.turn = p.turn.id
+        this.seen.delete('turn:' + p.turn.id)
+        this.usageBaseline = this.commands.usage?.total
+        this.turnUsage = undefined
         if (this.version === 2) {
           this.update({ sessionUpdate: 'state_update', state: 'running', background: [] })
         } else if (!this.local && this.pushEnabled) this.append([], true)
@@ -202,8 +223,16 @@ export class Session {
         break
       case 'item/started':
       case 'item/completed':
-        this.message(p.item, method === 'item/completed', false)
+        this.message(p.item, method === 'item/completed', false, p.turnId)
         break
+      case 'item/commandExecution/outputDelta':
+      case 'item/mcpToolCall/progress': {
+        const kind = method === 'item/mcpToolCall/progress' ? 'mcpToolCall' : 'commandExecution'
+        if (!this.seen.has(kind + ':' + p.itemId)) {
+          this.emit(toolProgress(method, p, this.version))
+        }
+        break
+      }
       case 'item/plan/delta':
       case 'item/agentMessage/delta': {
         const type = method === 'item/plan/delta' ? 'plan' : 'agentMessage'
@@ -222,25 +251,32 @@ export class Session {
           status: step.status === 'inProgress' ? 'in_progress' : step.status
         })) })
         break
-      case 'thread/tokenUsage/updated':
+      case 'thread/tokenUsage/updated': {
+        if (this.turn && p.turnId && p.turnId !== this.turn) break
         this.commands.usage = p.tokenUsage
+        this.turnUsage = p.tokenUsage
+        const used = p.tokenUsage.last?.totalTokens
+        const size = p.tokenUsage.modelContextWindow
+        if (used != null && size > 0) this.update({ sessionUpdate: 'usage_update', used, size })
         break
+      }
       case 'thread/name/updated':
         this.update({ sessionUpdate: 'session_info_update', title: p.threadName })
         break
       case 'turn/completed': {
         if (this.turn && p.turn.id !== this.turn) break
+        this.seen.add('turn:' + p.turn.id)
         this.forms.withdrawQuestions()
         const stopReason = p.turn.status === 'interrupted' ? 'cancelled' : 'end_turn'
+        const result = { stopReason, ...promptUsage(this.turnUsage, this.usageBaseline) }
         if (this.version === 2) {
-          this.update({ sessionUpdate: 'state_update', state: 'idle', stopReason, background: [] })
+          this.update({ sessionUpdate: 'state_update', state: 'idle', ...result, background: [] })
         }
         if (!this.local && this.pushEnabled) this.append([], false)
         if (this.version === 2) {
           this.failInsertions()
         } else {
-          this.local?.finish(p.turn.error ? failure(-32000, p.turn.error.message)
-            : { result: { stopReason } })
+          this.local?.finish(p.turn.error ? failure(-32000, p.turn.error.message) : { result })
         }
         this.local = undefined
         this.turn = undefined
