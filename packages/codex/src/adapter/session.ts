@@ -48,6 +48,7 @@ export class Session {
     forms: boolean,
     private roots: string[],
     private commands: Commands,
+    readonly resumeParams: Wire,
     readonly autoTitle?: AutoTitle
   ) {
     this.push = new Push(client, id)
@@ -99,7 +100,7 @@ export class Session {
       this.seen.add(key)
       const values = replies(item)
       if (values) this.forms.accept(values)
-      const own = !replay && this.own.has(item.clientId)
+      const own = this.own.has(item.clientId)
       // A submitting client already shows its own form. V2 still needs an
       // insertion acknowledgement even if we suppress the answer echo.
       const inserted = this.insertions.get(item.clientId)
@@ -118,13 +119,16 @@ export class Session {
         const content = userContent(part)
         if (content) this.emit({ sessionUpdate: 'user_message_chunk', messageId, content })
       }
-    } else if ((item.type === 'agentMessage' || item.type === 'plan') && done) {
-      this.seen.add(key)
+    } else if (item.type === 'agentMessage' || item.type === 'plan') {
+      if (!done && !replay) return
       const prefix = this.text.get(item.id) || ''
       const text = item.text || ''
       if (text.length > prefix.length && text.startsWith(prefix)) {
         this.chunk('agent_message_chunk', item.id, text.slice(prefix.length))
+        if (!done) this.text.set(item.id, text)
       }
+      if (!done) return
+      this.seen.add(key)
       this.text.delete(item.id)
       if (!replay && item.type === 'agentMessage') this.forms.ask(item)
     } else if (done && (item.type === 'exitedReviewMode' || item.type === 'contextCompaction')) {
@@ -160,20 +164,28 @@ export class Session {
     if (text) this.emit({ sessionUpdate, messageId, content: { type: 'text', text } })
   }
 
-  restore(turns: Wire[], replay: boolean) {
-    this.restoring = true
-    const items = turns.flatMap(turn => turn.items ?? [])
-    // Resolve historical answers before opening any remaining forms.
-    for (const item of items) {
+  private restoreItems(turn: Wire, replay: boolean) {
+    for (const item of turn.items ?? []) {
       if (item.type === 'userMessage' && item.clientId?.startsWith('acp-prompt-v1:')) {
         this.keyed.set(item.clientId, Promise.resolve({ result: { messageId: item.clientId } }))
       }
-      if (replay) this.message(item, true, true)
-      else {
+      if (replay) {
+        const running = turn.status === 'inProgress' && item.status === 'inProgress'
+        this.message(item, !running, true, turn.id)
+      } else {
         const values = replies(item)
         if (values) this.forms.accept(values)
         this.seen.add(item.type + ':' + item.id)
       }
+    }
+  }
+
+  restore(turns: Wire[], replay: boolean) {
+    this.restoring = true
+    // Resolve historical answers before opening any remaining forms.
+    for (const turn of turns) {
+      if (turn.status !== 'inProgress') this.seen.add('turn:' + turn.id)
+      this.restoreItems(turn, replay)
     }
     const active = turns.findLast(turn => turn.status === 'inProgress')
     this.turn = active?.id
@@ -181,10 +193,62 @@ export class Session {
     if (!active) return
     setImmediate(() => {
       if (this.closed || this.turn !== active.id) return
-      for (const item of active.items ?? []) {
-        if (item.type === 'agentMessage') this.forms.ask(item)
-      }
+      this.restoreQuestions(active)
     })
+  }
+
+  private restoreQuestions(turn: Wire) {
+    for (const item of turn.items ?? []) {
+      if (item.type === 'agentMessage') this.forms.ask(item)
+    }
+  }
+
+  suspend() {
+    this.forms.close()
+    this.imageQueue = undefined
+    this.failInsertions()
+    this.finishCancellation('Session disconnected')
+    if (this.local && !this.turn) {
+      this.local.finish(failure(-32000, 'Session disconnected'))
+      this.local = undefined
+    }
+    if (this.local) this.local.cancelled = false
+  }
+
+  async catchUp(turns: Wire[], queue: Wire[], signal: AbortSignal) {
+    const missed = turns.filter(turn => !this.seen.has('turn:' + turn.id))
+    const unseen = missed.map(turn => ({
+      ...turn, items: (turn.items ?? []).filter((item: Wire) =>
+        !this.seen.has(item.type + ':' + item.id))
+    }))
+    await loadImages(this.server, this.id, unseen)
+    if (signal.aborted) return
+
+    if (this.turn && !missed.some(turn => turn.id === this.turn)) {
+      this.handleEvent({ method: 'turn/completed', params: { turn: {
+        id: this.turn, status: 'failed', error: { message: 'Codex lost the active turn' }
+      } } })
+    }
+    for (const turn of missed) {
+      const active = turn.status === 'inProgress'
+      if (this.turn !== turn.id) {
+        this.handleEvent({ method: 'turn/started', params: { turn } })
+      }
+      this.restoreItems(turn, true)
+      if (!active) this.handleEvent({ method: 'turn/completed', params: { turn } })
+    }
+    // Notifications can arrive before thread/resume returns the same turn.
+    for (const frame of queue) {
+      if (frame.method === 'turn/started' || frame.method === 'turn/completed') {
+        const id = frame.params.turn.id
+        if (this.seen.has('turn:' + id) || (frame.method === 'turn/started' && id === this.turn)) {
+          continue
+        }
+      }
+      this.event(frame)
+    }
+    const active = missed.find(turn => turn.id === this.turn)
+    if (active) this.restoreQuestions(active)
   }
 
   event(frame: Wire) {
@@ -199,8 +263,8 @@ export class Session {
       const queue: Wire[] = []
       this.imageQueue = queue
       void loadImages(this.server, this.id, [{ id: turnId, items: [item] }]).then(() => {
+        if (this.closed || this.imageQueue !== queue) return
         this.imageQueue = undefined
-        if (this.closed) return
         this.handleEvent(frame)
         for (const next of queue) this.event(next)
       })

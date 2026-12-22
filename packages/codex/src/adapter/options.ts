@@ -115,10 +115,15 @@ export class Options {
     if (option.type === 'boolean' ? typeof value !== 'boolean'
       : !option.options.some((o: Wire) => o.value === value)) return false
     switch (key) {
-      case 'model':
+      case 'model': {
         this.model = value
-        this.effort = this.current?.defaultReasoningEffort
+        const model = this.current
+        const levels = model?.supportedReasoningEfforts ?? []
+        if (!levels.some((e: Wire) => e.reasoningEffort === this.effort)) {
+          this.effort = model?.defaultReasoningEffort
+        }
         break
+      }
       case 'mode': this.mode = value; break
       case 'collaboration_mode': this.collaboration = value; break
       case 'reasoning_effort': this.effort = value; break

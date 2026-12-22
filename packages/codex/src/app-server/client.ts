@@ -43,9 +43,11 @@ export class AppServer {
         ['app-server', 'daemon', 'start'], { signal: this.abort.signal, timeout: 15000 })
       return this.open(info, false)
     }
+    let initialized = false
     socket.on('close', () => {
+      if (this.socket !== socket) return
       this.rejectPending()
-      if (!this.closed) this.disconnected()
+      if (initialized && !this.closed) this.disconnected()
     })
     socket.on('message', data => {
       let frame
@@ -63,11 +65,17 @@ export class AppServer {
       if (frame.error) request.reject(new Error(frame.error.message))
       else request.resolve(frame.result ?? {})
     })
-    await this.call('initialize', {
-      clientInfo: { name: info.name || 'codex-acp', version: info.version || version,
-        title: info.title || 'Codex ACP' },
-      capabilities: { experimentalApi: true, requestAttestation: false }
-    })
+    try {
+      await this.call('initialize', {
+        clientInfo: { name: info.name || 'codex-acp', version: info.version || version,
+          title: info.title || 'Codex ACP' },
+        capabilities: { experimentalApi: true, requestAttestation: false }
+      })
+      initialized = true
+    } catch (error) {
+      socket.terminate()
+      throw error
+    }
   }
 
   call(method: string, params: Wire = {}): Promise<Wire> {

@@ -1,5 +1,6 @@
 import { version } from '../../package.json'
 import { isAbsolute } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Connection, failure, type Id, type Response } from '@tctony/acp-core/acp'
 import { AppServer, type Wire } from '../app-server/client'
 import { Auth, authMethods } from './auth'
@@ -31,6 +32,7 @@ export class Adapter {
   private sessions = new Map<string, Session>()
   private titles = new Map<string, AutoTitle>()
   private loading = new Map<string, Wire[]>()
+  private recovering = new Map<string, AbortController>()
   private unrouted = new Set<Id>()
   private server = new AppServer(frame => this.receive(frame), () => this.lost())
   private version = 0
@@ -67,16 +69,69 @@ export class Adapter {
     if (title) return title.event(frame)
     const queue = this.loading.get(id)
     if (queue) queue.push(frame)
-    else this.sessions.get(id)?.event(frame)
+    else if (!this.recovering.has(id)) this.sessions.get(id)?.event(frame)
   }
 
   private lost() {
     this.unrouted.clear()
     this.ready = undefined
     this.auth.close()
-    for (const session of this.sessions.values()) session.close()
-    this.sessions.clear()
-    if (!this.closed) console.error('codex-acp: app-server disconnected, resume the session')
+    for (const recovery of this.recovering.values()) recovery.abort()
+    this.recovering.clear()
+    if (this.closed) {
+      for (const session of this.sessions.values()) session.close()
+      this.sessions.clear()
+      return
+    }
+    console.error('codex-acp: app-server disconnected, restoring %d sessions', this.sessions.size)
+    for (const session of this.sessions.values()) {
+      session.suspend()
+      const recovery = new AbortController()
+      this.recovering.set(session.id, recovery)
+      void this.recover(session, recovery.signal)
+    }
+  }
+
+  private async recover(session: Session, signal: AbortSignal) {
+    const id = session.id
+    let backoff = 200
+    while (!signal.aborted) {
+      await delay(backoff, undefined, { signal }).catch(() => {})
+      if (signal.aborted) return
+      const queue: Wire[] = []
+      try {
+        await this.connect()
+        if (signal.aborted) return
+        this.loading.set(id, queue)
+        const { thread } = await this.server.call('thread/resume', session.resumeParams)
+        if (signal.aborted) return
+        if (thread.id !== id) throw new Error('Unexpected thread')
+        await session.catchUp(thread.turns ?? [], queue, signal)
+        if (signal.aborted) return
+        this.recovering.delete(id)
+        console.error('codex-acp: session restored')
+        return
+      } catch (error) {
+        if (signal.aborted) return
+        // Empty threads have no saved history after the daemon restarts.
+        if (error instanceof Error && error.message.startsWith('no rollout found for thread id ')) {
+          this.removeSession(id)
+          console.error('codex-acp: no saved conversation. Start a new session.')
+          return
+        }
+        if (backoff === 200) console.error('codex-acp: session restore failed, retrying')
+        backoff = Math.min(backoff * 2, 10000)
+      } finally {
+        if (this.loading.get(id) === queue) this.loading.delete(id)
+      }
+    }
+  }
+
+  private removeSession(id: string) {
+    this.recovering.get(id)?.abort()
+    this.recovering.delete(id)
+    this.sessions.get(id)?.close()
+    this.sessions.delete(id)
   }
 
   private async initialize(p: Wire) {
@@ -161,10 +216,10 @@ export class Adapter {
         const text = content.map(block => block.text).join('\n\n')
         developerInstructions = [baseline, text].filter(Boolean).join('\n\n')
       }
+      const settings = { cwd: p.cwd, config: this.config, developerInstructions }
       const setup = await this.server.call(fresh ? 'thread/start'
         : fork ? 'thread/fork' : 'thread/resume', {
-        cwd: p.cwd, ...(!fresh && { threadId: p.sessionId }),
-        config: this.config, developerInstructions
+        ...settings, ...(!fresh && { threadId: p.sessionId })
       })
       const thread = setup.thread
       const id = thread.id
@@ -180,8 +235,9 @@ export class Adapter {
       const session = new Session(id, options, this.client, this.server, this.version,
         this.version === 1 && (this.clientInfo.name === 'agent-shell'
           || !!this.capabilities.session?.push),
-        !!this.capabilities.elicitation?.form, roots, commands, title)
-      this.sessions.get(id)?.close()
+        !!this.capabilities.elicitation?.form, roots, commands,
+        { ...settings, threadId: id }, title)
+      this.removeSession(id)
       this.sessions.set(id, session)
       const replay = method === 'session/load' || p.replayFrom?.type === 'start'
       if (replay) await loadImages(this.server, id, thread.turns ?? [])
@@ -219,8 +275,16 @@ export class Adapter {
     try {
       if (method === 'initialize') return await this.initialize(p)
       if (!this.version) return failure(-32000, 'Initialize first')
-      await this.connect()
       const threadId = p.sessionId
+      if (this.recovering.has(threadId)) {
+        if (method !== 'session/close') return failure(-32000, 'Reconnecting to Codex. Try again.')
+        this.removeSession(threadId)
+        if (this.loading.has(threadId)) {
+          await this.server.call('thread/unsubscribe', { threadId }).catch(() => {})
+        }
+        return { result: {} }
+      }
+      await this.connect()
       const v2 = this.version === 2
       if (v2 && ['session/load', 'session/set_mode', 'session/set_model',
         'authenticate', 'logout', 'authentication/status', 'authentication/logout']
@@ -269,8 +333,7 @@ export class Adapter {
           await this.server.call('thread/name/set', { threadId, name: p.title ?? p.name })
           return { result: {} }
         case 'session/close':
-          this.sessions.get(threadId)?.close()
-          this.sessions.delete(threadId)
+          this.removeSession(threadId)
           await this.server.call('thread/unsubscribe', { threadId })
           return { result: {} }
         case 'session/delete':
@@ -284,7 +347,8 @@ export class Adapter {
       }
       const session = this.sessions.get(threadId)
       if (!session) return method.startsWith('session/') && threadId
-        ? failure(-32000, 'Session not found') : unknown(method)
+        ? failure(-32000, 'Session not found. Start a new session or reload a saved one.')
+        : unknown(method)
       switch (method) {
         case 'session/cancel':
           await session.cancel()
