@@ -1,30 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import { formatResetTime } from '@tctony/acp-core/reset-time'
 import type { SharedServer } from '../shared-server/discovery'
 import type { Wire } from '../shared-server/connect'
-
-function formatResetTime(iso: string) {
-  if (typeof iso !== 'string' || !iso) return ''
-  const ms = Date.parse(iso)
-  if (!Number.isFinite(ms)) return ''
-  // Match the system %Z abbreviation used by the CLI and editor. Intl can
-  // return a numeric offset instead (e.g. GMT+8 instead of CST).
-  const seconds = String(Math.floor(ms / 1000))
-  const args = process.platform === 'linux' ? ['-d', '@' + seconds] : ['-r', seconds]
-  try {
-    return execFileSync('/bin/date', [...args, '+%Y-%m-%d %H:%M %Z'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore']
-    }).trim()
-  } catch {
-    // Retain portable UTC output where the system date utility is unavailable.
-  }
-  const d = new Date(ms)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return (
-    `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ` +
-    `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`
-  )
-}
 
 function windowLabel(bucket: Wire) {
   if (bucket?.window === 'weekly') return 'Weekly'
@@ -56,7 +32,8 @@ function formatQuotaMarkdown(summaryResponse: Wire, sessionUsage?: Wire) {
       const frac = Number(bucket?.remainingFraction)
       if (!label || !Number.isFinite(frac)) continue
       const pct = Math.max(0, Math.min(100, Math.round(frac * 100)))
-      const reset = formatResetTime(bucket.resetTime)
+      const reset = typeof bucket.resetTime === 'string'
+        ? formatResetTime(Date.parse(bucket.resetTime)) : ''
       const suffix = reset ? ` (resets ${reset})` : ''
       groupLines.push(`  - ${label} Limit Remaining: ${pct}%${suffix}`)
       bucketCount++

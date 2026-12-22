@@ -1,6 +1,7 @@
 import type { AppServer, Wire } from '../app-server/client'
 import type { Auth } from './auth'
 import type { Options } from './options'
+import { readQuota } from './usage'
 
 const builtins = [
   ['plan', 'Turn plan mode on.'],
@@ -168,17 +169,7 @@ export class Commands {
       lines.push('Context: ' + this.usage.last.totalTokens + ' / ' + this.usage.modelContextWindow)
     }
     try {
-      const limits = await this.server.call('account/rateLimits/read', { threadId: this.threadId })
-      const buckets: Wire[] = Object.values(limits.rateLimitsByLimitId ?? {})
-      if (!buckets.length && limits.rateLimits) buckets.push(limits.rateLimits)
-      for (const bucket of buckets) {
-        for (const window of [bucket.primary, bucket.secondary]) {
-          if (!window) continue
-          const label = bucket.limitName || bucket.limitId || 'Limit'
-          const period = window.windowDurationMins ? ' (' + window.windowDurationMins + ' min)' : ''
-          lines.push(label + period + ': ' + Math.round(100 - window.usedPercent) + '% left')
-        }
-      }
+      lines.push(...await readQuota(this.server, this.threadId))
     } catch {
       console.error('codex-acp: account rate limits unavailable')
     }

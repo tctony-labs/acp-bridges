@@ -2,6 +2,29 @@ import { version } from '../package.json'
 import { Connection } from '@tctony/acp-core/acp'
 import { stdio } from '@tctony/acp-core/stdio'
 import { Adapter } from './adapter/protocol'
+import { readQuota } from './adapter/usage'
+import { AppServer } from './app-server/client'
+
+async function usage() {
+  const server = new AppServer(() => {}, () => {})
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    server.close()
+  }, 5000)
+  try {
+    await server.open({})
+    const lines = await readQuota(server)
+    if (!lines.length) throw new Error('No quota windows')
+    console.log(lines.join('\n'))
+  } catch {
+    console.error('codex-acp usage:', timedOut ? 'timed out' : 'Unable to read account quota')
+    process.exitCode = 1
+  } finally {
+    clearTimeout(timer)
+    server.close()
+  }
+}
 
 function config() {
   const raw = process.env.CODEX_CONFIG
@@ -35,8 +58,10 @@ function config() {
 const args = process.argv.slice(2)
 if (args.length === 1 && args[0] === '--version') {
   console.log(version)
+} else if (args.length === 1 && args[0] === 'usage') {
+  await usage()
 } else if (args.length) {
-  console.error('codex-acp: shared app-server cannot accept startup overrides')
+  console.error('Usage: codex-acp [usage | --version]')
   process.exitCode = 1
 } else {
   try {

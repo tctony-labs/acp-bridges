@@ -79,8 +79,13 @@ async function fixture(t, { original, env, args = [], bin } = {}) {
   const frames = []
   let stderr = ''
   child.stderr.on('data', data => { stderr += data })
-  const lines = readline.createInterface({ input: child.stdout })
-  lines.on('line', line => frames.push(JSON.parse(line)))
+  let stdout = ''
+  if (args[0] === 'usage') {
+    child.stdout.setEncoding('utf8').on('data', data => { stdout += data })
+  } else {
+    const lines = readline.createInterface({ input: child.stdout })
+    lines.on('line', line => frames.push(JSON.parse(line)))
+  }
   const done = once(child, 'close')
   t.after(async () => {
     child.stdin.end()
@@ -110,7 +115,7 @@ async function fixture(t, { original, env, args = [], bin } = {}) {
   }
   return {
     home, backend, frames, results, rpc, notify, send, request, wait, child, done,
-    stderr: () => stderr, disconnect: () => socket.terminate()
+    stdout: () => stdout, stderr: () => stderr, disconnect: () => socket.terminate()
   }
 }
 

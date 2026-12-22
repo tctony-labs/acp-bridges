@@ -12,6 +12,12 @@ npm install -g @tctony/codex-acp
 
 Configure your ACP client to launch `codex-acp` with no arguments. If another package already provides that command, use a separate installation prefix and point the editor to the full path of the new executable.
 
+## Check account quota
+
+Run `codex-acp usage` in a terminal to check the default provider without opening a conversation. In an existing session, use `/status` to check that session’s provider. Both show the percentage remaining in each window and the local reset time with its time zone when available.
+
+If the query fails, returns no usable limits or takes longer than five seconds, `codex-acp usage` writes a diagnostic to stderr, leaves stdout empty and exits with status 1.
+
 ## How it works
 
 ```mermaid
