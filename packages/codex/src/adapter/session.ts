@@ -16,6 +16,8 @@ type Prompt = {
   cancelled: boolean
 }
 
+const promptRequired = { result: { outcome: 'promptRequired', reason: 'noRunningTurn' } }
+
 export class Session {
   private imageQueue?: Wire[]
   private push: Push
@@ -32,6 +34,7 @@ export class Session {
   private turnUsage?: Wire
   private local?: Prompt
   private cancelling = false
+  private pendingSteer?: Prompt['finish']
   private restoring = false
   private closed = false
 
@@ -292,7 +295,7 @@ export class Session {
         }
         this.local = undefined
         this.turn = undefined
-        this.cancelling = false
+        this.finishCancellation()
         this.own.clear()
         break
       }
@@ -300,10 +303,24 @@ export class Session {
   }
 
   steer(p: Wire): Promise<Response> {
-    if (!this.turn && p._meta?.steering?.idleBehavior === 'promptRequired') {
-      return Promise.resolve({ result: { outcome: 'promptRequired', reason: 'noRunningTurn' } })
+    if (p._meta?.steering?.idleBehavior === 'promptRequired') {
+      if (this.cancelling || this.local?.cancelled) {
+        if (this.pendingSteer) return Promise.resolve(failure(-32000, 'Busy'))
+        return new Promise(resolve => { this.pendingSteer = resolve })
+      }
+      if (!this.turn) return Promise.resolve(promptRequired)
     }
     return this.prompt(p.prompt, true, p.idempotencyKey)
+  }
+
+  private finishCancellation(error?: string) {
+    this.cancelling = false
+    const finish = this.pendingSteer
+    this.pendingSteer = undefined
+    if (!finish) return
+    if (error) return finish(failure(-32000, error))
+    // Agent Shell can only resubmit once it has received the original turn's end.
+    setImmediate(() => finish(promptRequired))
   }
 
   prompt(blocks: Wire[], steer = false, key?: string): Promise<Response> {
@@ -329,7 +346,8 @@ export class Session {
 
   private async submit(blocks: Wire[], steer: boolean, messageId: string): Promise<Response> {
     if (!Array.isArray(blocks) || !blocks.length) return failure(-32602, 'Invalid params')
-    if (this.local && !((steer || this.version === 2) && this.turn)) {
+    if (this.cancelling || this.local?.cancelled ||
+        (this.local && !((steer || this.version === 2) && this.turn))) {
       return failure(-32000, 'Busy')
     }
     const parts: Wire[] = []
@@ -401,7 +419,10 @@ export class Session {
       }
       if (command && this.version === 2) finish({ result: { messageId } })
     }).catch(() => {
-      if (this.local === prompt) this.local = undefined
+      if (this.local === prompt) {
+        this.local = undefined
+        this.finishCancellation()
+      }
       this.insertions.delete(messageId)
       this.own.delete(messageId)
       if (command) console.error('codex-acp: command failed', command.name)
@@ -414,10 +435,13 @@ export class Session {
     if (this.local) this.local.cancelled = true
     if (!this.turn || this.cancelling) return
     this.cancelling = true
+    const turnId = this.turn
     try {
-      await this.server.call('turn/interrupt', { threadId: this.id, turnId: this.turn })
+      await this.server.call('turn/interrupt', { threadId: this.id, turnId })
     } catch {
-      this.cancelling = false
+      if (this.turn !== turnId) return
+      if (this.local) this.local.cancelled = false
+      this.finishCancellation('Could not cancel turn. Follow-up not sent.')
       console.error('codex-acp: interrupt failed')
     }
   }
@@ -426,6 +450,7 @@ export class Session {
     this.closed = true
     this.autoTitle?.cancel()
     this.failInsertions()
+    this.finishCancellation('Session disconnected')
     this.forms.close()
     this.push.close()
     this.local?.finish(failure(-32000, 'Session disconnected'))

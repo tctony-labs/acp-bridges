@@ -468,10 +468,97 @@ for (const external of [false, true]) {
   })
 }
 
+const followUp = {
+  sessionId, prompt: [{ type: 'text', text: 'Next question' }],
+  _meta: { steering: { idleBehavior: 'promptRequired' } }
+}
+
+for (const external of [false, true]) {
+  const source = external ? 'pushed' : 'local'
+  test('Agent Shell can resend after a ' + source + ' turn finishes cancelling', async t => {
+    const a = await open(t)
+    if (!external) {
+      a.send({ id: 900, method: 'session/prompt', params: prompt })
+      await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+    }
+    a.notify('turn/started', { turn })
+    if (external) await a.wait(() => next(a, 'session/push')[0])
+    a.send({ method: 'session/cancel', params: { sessionId } })
+    a.send({ id: 901, method: '_session/steering', params: followUp })
+    await a.request('auth/status')
+    assert.ok(a.backend.some(f => f.method === 'turn/interrupt'))
+    assert.ok(!a.backend.some(f => f.method === 'turn/steer'))
+    assert.ok(!a.frames.some(f => f.id === 901))
+
+    a.notify('turn/completed', { turn: { ...ended, status: 'interrupted' } })
+    const reply = await a.wait(() => a.frames.find(f => f.id === 901))
+    assert.equal(reply.result.outcome, 'promptRequired')
+    const finished = a.frames.find(f => external
+      ? f.params?.update?.sessionUpdate === 'session_push_end'
+      : f.id === 900 && f.result?.stopReason === 'cancelled')
+    assert.ok(finished && a.frames.indexOf(finished) < a.frames.indexOf(reply))
+    if (external) a.send({ id: next(a, 'session/push')[0].id, result: {} })
+
+    const again = a.request('session/prompt', followUp)
+    const start = await a.wait(() => a.backend.find(f =>
+      f.method === 'turn/start' && f.params.input[0].text === 'Next question'))
+    assert.equal(start.params.input.length, 1)
+    assert.equal(a.backend.filter(f => f.method === 'turn/start').length, external ? 1 : 2)
+    a.notify('turn/completed', { turn: ended })
+    assert.equal((await again).result.stopReason, 'end_turn')
+  })
+}
+
+test('early cancellation holds the follow-up until startup settles', async t => {
+  const a = await open(t)
+  a.results['turn/start'] = () => {}
+  const original = a.request('session/prompt', prompt)
+  const start = await a.wait(() => a.backend.find(f => f.method === 'turn/start'))
+  a.send({ method: 'session/cancel', params: { sessionId } })
+  const pending = a.request('_session/steering', followUp)
+  const duplicate = await a.request('_session/steering', followUp)
+  assert.equal(duplicate.error?.message, 'Busy')
+  a.rpc({ id: start.id, error: { message: 'failed to start' } })
+  assert.ok((await original).error)
+  assert.equal((await pending).result.outcome, 'promptRequired')
+  assert.ok(!a.backend.some(f => f.method === 'turn/steer'))
+})
+
+test('failed cancellation releases the follow-up without claiming delivery', async t => {
+  const a = await open(t)
+  a.results['turn/interrupt'] = () => {}
+  const original = a.request('session/prompt', prompt)
+  await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+  a.notify('turn/started', { turn })
+  a.send({ method: 'session/cancel', params: { sessionId } })
+  const interrupt = await a.wait(() => a.backend.find(f => f.method === 'turn/interrupt'))
+  const pending = a.request('_session/steering', followUp)
+  await a.request('auth/status')
+  a.rpc({ id: interrupt.id, error: { message: 'failed to interrupt' } })
+  assert.match((await pending).error.message, /not sent/)
+  assert.ok(!a.backend.some(f => f.method === 'turn/steer'))
+  const retry = await a.request('_session/steering', followUp)
+  assert.equal(retry.result.outcome, 'injected')
+  a.notify('turn/completed', { turn: ended })
+  assert.equal((await original).result.stopReason, 'end_turn')
+})
+
+test('v2 blocks steering during cancellation and releases it on disconnect', async t => {
+  const a = await open(t, 2)
+  a.notify('turn/started', { turn })
+  await a.wait(() => updates(a).some(u => u.state === 'running'))
+  a.send({ method: 'session/cancel', params: { sessionId } })
+  const pending = a.request('_session/steering', followUp)
+  const blocked = await a.request('session/prompt', prompt)
+  assert.equal(blocked.error?.message, 'Busy')
+  assert.ok(!a.backend.some(f => f.method === 'turn/steer'))
+  a.disconnect()
+  assert.match((await pending).error.message, /disconnected/)
+})
+
 test('Agent Shell owns idle steering fallback after cancellation', async t => {
   const a = await open(t)
-  const p = { ...prompt, _meta: { steering: { idleBehavior: 'promptRequired' } } }
-  a.send({ method: '_session/steering', id: 901, params: p })
+  a.send({ method: '_session/steering', id: 901, params: followUp })
   const frame = await a.wait(() => a.backend.find(f => f.method === 'turn/start')
     || a.frames.find(f => f.id === 901))
   assert.deepEqual(frame.result, { outcome: 'promptRequired', reason: 'noRunningTurn' })

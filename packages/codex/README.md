@@ -29,6 +29,8 @@ Each client starts its own adapter. If the control socket is missing or refuses 
 
 Agent Shell receives live external turns through `session/push`. Clients using ACP v2 receive session updates directly. Reopen a conversation to replay history or recover pending questions. Use an explicit cancel action to interrupt a turn.
 
+If you steer a message in Agent Shell while cancellation is in progress, the adapter waits for the turn to end before asking Agent Shell to send it as a new prompt. A second follow-up during that wait returns `Busy`. If cancellation fails, the adapter reports that the follow-up was not sent.
+
 The adapter uses the shared server’s configuration. Process-level overrides, custom gateway changes and per-client MCP server configurations are unsupported.
 
 ## Network approvals and unsupported requests
