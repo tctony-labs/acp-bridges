@@ -17,4 +17,6 @@ Git 标签格式为 `<适配器名>-acp-v<version>`，其中 `<version>` 与目�
 2. 执行 `git push origin main`。推送失败时停止发布，不创建或推送标签。
 3. 主干推送成功后，执行 `git tag <tag> main` 从 `main` 创建发布标签，再执行 `git push origin <tag>`。两个包同时发布时，只需推送一次 `main`，然后分别创建并推送各自的标签。
 
+**发布标签推送成功后，默认结束操作。** 不等待 CI 完成，不轮询 npm，也不下载或安装发布包做验证。仅在用户明确要求安装最新版时，才下载安装并验证。
+
 [GitHub Actions](.github/workflows/publish.yml) 收到标签后自动测试并发布。无预发布后缀的版本发布到 `latest`，带 `-rc.1`、`-beta.1` 等预发布后缀的版本发布到 `next`。
