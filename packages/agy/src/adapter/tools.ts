@@ -42,6 +42,11 @@ export function extractUserText(step: Wire) {
       if (typeof entry?.text === 'string') {
         parts.push(entry.text)
       } else if (entry?.item) {
+        const info = entry.item.slashCommand?.info
+        if (info?.name) {
+          const prefix = info.type === 'SLASH_COMMAND_TYPE_SKILL' ? '/$' : '/'
+          parts.push(prefix + info.name)
+        }
         const uri = entry.item.file?.absoluteUri || entry.item.directory?.absoluteUri
         if (uri) parts.push('@' + uriToPath(uri))
       }

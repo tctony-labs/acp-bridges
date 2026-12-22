@@ -4,6 +4,7 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import type { Wire } from '../shared-server/connect'
 import type { SharedServer } from '../shared-server/discovery'
+import { Commands } from './commands'
 import { buildModelCatalog } from './config'
 import { createStepTracker } from './steps'
 import { buildInteractionReply, buildInteractionRequest } from './interactions'
@@ -13,9 +14,11 @@ import { readQuota } from './usage'
 type Interaction = { index: number; step: Wire; key: string; kind: string }
 type Prompt = {
   finish: (result: Response) => void
+  compact?: { from: number; status: 'pending' | 'done' | 'failed' }
   started: boolean
   cancelled: boolean
 }
+type Cancellation = { confirmed?: boolean; followUp?: Prompt['finish'] }
 
 export class Session {
   private lifetime = new AbortController()
@@ -25,11 +28,12 @@ export class Session {
   private trajectory = ''
   private length = 0
   private running = false
-  private cancelling = false
+  private cancellation?: Cancellation
   private local?: Prompt
   private own = new Set<string>()
   private usage?: { used: number; size: number }
   private selection
+  private commands = new Commands()
 
   constructor(
     readonly id: string,
@@ -37,7 +41,8 @@ export class Session {
     private server: SharedServer,
     private catalog: ReturnType<typeof buildModelCatalog>,
     mode: string,
-    private forms: boolean
+    private forms: boolean,
+    private workspaceUris: string[]
   ) {
     this.push = new Push(client, id)
     this.selection = { ...catalog.resolveInitialSelection(), mode }
@@ -106,18 +111,62 @@ export class Session {
     )
   }
 
-  async open(mode: 'new' | 'load' | 'resume', availableCommands: object[]) {
+  private plannerConfig() {
+    const { model, thoughtLevel, mode } = this.selection
+    const variant = this.catalog.resolveVariant(model, thoughtLevel)
+    const plannerConfig: Wire = {}
+    if (variant?.protoModel) plannerConfig.requestedModel = { model: variant.protoModel }
+    if (mode === 'plan') plannerConfig.planExecuteConfig = {}
+    return plannerConfig
+  }
+
+  private async refreshCommands() {
+    try {
+      const result = await this.server.call('GetSlashCommands', {
+        workspaceUris: this.workspaceUris,
+        cascadeConfig: { plannerConfig: this.plannerConfig() }
+      }, 3000)
+      this.commands.replace(result.commands ?? [])
+      return true
+    } catch {
+      console.error('agy-acp: command discovery failed')
+      return false
+    }
+  }
+
+  private publishCommands() {
+    this.update({
+      sessionUpdate: 'available_commands_update',
+      availableCommands: this.commands.available
+    })
+  }
+
+  async open(mode: 'new' | 'load' | 'resume') {
     const stream = this.subscribe(mode === 'new')
     const timer = setTimeout(() => this.lifetime.abort(), 5000)
     try {
       const { value } = await stream.next()
       if (!value?.update) throw new Error('Missing conversation snapshot')
-      const { interactions, updates } = await this.apply(value.update, true, mode !== 'load')
+      const snapshot = await this.apply(value.update, true, mode !== 'load')
+      const { interactions, updates, entries } = snapshot
+      if (mode !== 'new') {
+        // Restore once on open. Reconnects must keep any unsent model change.
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const { step } = entries[i]
+          const config = step.userInput?.userConfig?.plannerConfig
+          const model = config?.requestedModel?.model || config?.planModel
+          if (!model) continue
+          Object.assign(this.selection, this.catalog.resolveInitialSelection(model))
+          break
+        }
+      }
+      clearTimeout(timer)
+      await this.refreshCommands()
       for (const update of updates) this.update(update)
       // History precedes the setup reply. Live requests only follow the reply.
       setImmediate(() => {
         if (this.lifetime.signal.aborted) return
-        this.update({ sessionUpdate: 'available_commands_update', availableCommands })
+        this.publishCommands()
         for (const interaction of interactions) this.ask(interaction)
         if (this.running) this.push.append([], true)
         void this.watch(stream)
@@ -167,6 +216,7 @@ export class Session {
           if (this.local?.started && !this.running) {
             this.finishPrompt(this.local)
           }
+          if (!this.local && !this.running) this.finishCancellation()
         }
       } catch {
         if (signal.aborted) return
@@ -181,8 +231,17 @@ export class Session {
 
   private finishPrompt(prompt: Prompt) {
     const stopReason = prompt.cancelled ? 'cancelled' : 'end_turn'
-    prompt.finish({ result: { stopReason } })
     this.local = undefined
+    if (!prompt.cancelled && prompt.compact) {
+      if (prompt.compact.status === 'failed') {
+        return prompt.finish(failure(-32000, 'Compaction failed'))
+      }
+      const text = prompt.compact.status === 'done'
+        ? 'Context compacted.'
+        : 'No compaction confirmed.'
+      this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+    }
+    prompt.finish({ result: { stopReason } })
   }
 
   private async apply(update: Wire, snapshot: boolean, seedOnly: boolean) {
@@ -195,10 +254,11 @@ export class Session {
     if (trajectory) this.trajectory = trajectory
     if (update.status) {
       this.running = update.status !== 'CASCADE_RUN_STATUS_IDLE'
-      if (update.status === 'CASCADE_RUN_STATUS_CANCELING' && this.local) {
-        this.local.cancelled = true
+      if (update.status === 'CASCADE_RUN_STATUS_CANCELING') {
+        this.cancellation ??= {}
+        this.cancellation.confirmed = true
+        if (this.local) this.local.cancelled = true
       }
-      if (!this.running) this.cancelling = false
       if (this.running && this.local) this.local.started = true
     }
 
@@ -233,8 +293,14 @@ export class Session {
     for (const { step, index } of entries) {
       const messageId = step.userInput?.clientMessageId
       const own = this.own.has(messageId)
-      if (this.local && (own || index >= this.length)) {
+      const compact = this.local?.compact
+      if (this.local && (own || index >= (compact?.from ?? this.length))) {
         this.local.started = true
+        if (compact && step.type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
+          if (step.status === 'CORTEX_STEP_STATUS_DONE') compact.status = 'done'
+          if (step.status === 'CORTEX_STEP_STATUS_ERROR') compact.status = 'failed'
+        }
+        if (compact && step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') compact.status = 'failed'
         if (
           ['CORTEX_STEP_STATUS_CANCELED', 'CORTEX_STEP_STATUS_INTERRUPTED'].includes(step.status)
         ) {
@@ -258,7 +324,7 @@ export class Session {
       this.usage = usage
       updates.push(usage)
     }
-    return { updates, interactions }
+    return { updates, interactions, entries }
   }
 
   private ask({ key, step, index, kind }: Interaction) {
@@ -285,12 +351,17 @@ export class Session {
         console.error('agy-acp: invalid interaction reply ignored (%s)', label)
         return
       }
+      const tracker = this.tracker
       void this.server
         .call('HandleCascadeUserInteraction', {
           cascadeId: this.id,
           interaction
         })
-        .catch(() => console.error('agy-acp: interaction rejected or resolved (%s)', label))
+        .catch(() => {
+          if (this.lifetime.signal.aborted || tracker !== this.tracker) return
+          if (request.method === 'elicitation/create') tracker.retryQuestion(index, key)
+          console.error('agy-acp: interaction rejected or resolved (%s)', label)
+        })
     })
     this.pending.set(key, id)
   }
@@ -313,24 +384,36 @@ export class Session {
     if (message.error !== undefined) return failure(-32602, message.error)
     const { items, media, plainText } = message
     if (!items.length && !media.length) return failure(-32602, 'Empty prompt')
-    if (steer && (!this.running || this.cancelling)) {
+    if (steer && this.cancellation) {
+      const cancellation = this.cancellation
+      if (cancellation.followUp) return failure(-32000, 'Busy')
+      return new Promise(resolve => { cancellation.followUp = resolve })
+    }
+    if (steer && !this.running) {
       return { result: { outcome: 'promptRequired' } }
     }
-    if (!steer && blocks.every(b => b?.type === 'text') && plainText.trim() === '/usage') {
-      const text = await readQuota(this.server, this.usage)
+    const command = !steer && blocks.every(b => b?.type === 'text') && plainText.trim()
+    if (command === '/usage' || command === '/skills') {
+      if (command === '/skills') {
+        if (!(await this.refreshCommands())) return failure(-32000, 'Could not refresh skills')
+        this.publishCommands()
+      }
+      const text = command === '/usage'
+        ? await readQuota(this.server, this.usage)
+        : this.commands.listSkills()
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
       return { result: { stopReason: 'end_turn' } }
     }
 
-    const { model, thoughtLevel, mode } = this.selection
-    const variant = this.catalog.resolveVariant(model, thoughtLevel)
-    const plannerConfig: Wire = {}
-    if (variant?.protoModel) plannerConfig.requestedModel = { model: variant.protoModel }
-    if (mode === 'plan') plannerConfig.planExecuteConfig = {}
-
+    const prepared = this.commands.prepare(items, blocks[0])
+    if (prepared.error) return failure(-32000, prepared.error)
+    if (prepared.compact && (steer || media.length)) {
+      return failure(-32602, 'Send /compact as a separate text prompt')
+    }
+    const plannerConfig = this.plannerConfig()
     const clientMessageId = randomUUID()
     this.own.add(clientMessageId)
-    const body: Wire = { cascadeId: this.id, items, clientMessageId }
+    const body: Wire = { cascadeId: this.id, items: prepared.items, clientMessageId }
     if (media.length) body.media = media
     if (Object.keys(plannerConfig).length) body.cascadeConfig = { plannerConfig }
     if (steer) body.deliveryStrategy = 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
@@ -341,29 +424,45 @@ export class Session {
       return { result: { outcome: 'injected' } }
     }
     return new Promise<Response>((finish, reject) => {
-      const prompt = { finish, started: false, cancelled: false }
+      const prompt: Prompt = { finish, started: false, cancelled: false }
+      if (prepared.compact) prompt.compact = { from: this.length, status: 'pending' }
       this.local = prompt
       void sent.catch((error) => {
-        if (this.local === prompt) this.local = undefined
+        if (this.local === prompt) {
+          this.local = undefined
+          this.finishCancellation('Could not start turn. Follow-up not sent.')
+        }
         reject(error)
       })
     })
   }
 
+  private finishCancellation(error?: string) {
+    const finish = this.cancellation?.followUp
+    this.cancellation = undefined
+    if (!finish) return
+    if (error) return finish(failure(-32000, error))
+    // Agent Shell can resubmit only after it receives the original prompt's reply.
+    setImmediate(() => finish({ result: { outcome: 'promptRequired' } }))
+  }
+
   async cancel() {
-    if (this.cancelling || (!this.local && !this.running)) return
-    this.cancelling = true
-    if (this.local) this.local.cancelled = true
+    if (this.cancellation || (!this.local && !this.running)) return
+    const cancellation: Cancellation = {}
+    this.cancellation = cancellation
     try {
       await this.server.call('CancelCascadeInvocation', { cascadeId: this.id })
+      if (this.cancellation === cancellation && this.local) this.local.cancelled = true
     } catch {
-      this.cancelling = false
+      if (this.cancellation !== cancellation || cancellation.confirmed) return
+      this.finishCancellation('Could not cancel turn. Follow-up not sent.')
       console.error('agy-acp: cancellation failed')
     }
   }
 
   close() {
     this.lifetime.abort()
+    this.finishCancellation('Session closed. Follow-up not sent.')
     this.withdrawAll()
     this.push.close()
     this.local?.finish({ result: { stopReason: 'cancelled' } })

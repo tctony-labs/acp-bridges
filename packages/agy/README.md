@@ -31,7 +31,19 @@ Live external turns use the `session/push` extension. A client that lacks push s
 
 In Agent Shell and other clients that support `_session/steering`, you can send follow-up instructions during a running turn. The model receives them on its next call. If a question or permission request is blocking the turn, respond to it separately.
 
+If you send a follow-up in Agent Shell during cancellation, the adapter waits for the turn to end before asking Agent Shell to submit it as a new prompt. A second follow-up during that wait returns `Busy`. If cancellation fails, the follow-up stays unsent and the running turn can finish normally.
+
+If a connection loss prevents an answer from reaching the server, the adapter shows the question again when the server reports it is still waiting. It never resends your answer automatically.
+
 The adapter uses ACP v1 and the server's existing `oauth-personal` login. The server controls permissions. Changing the session's planning mode does not override a global approval policy. This adapter does not accept standalone `agy acp` startup flags.
+
+Loading or resuming a conversation restores the model and reasoning effort recorded in its latest user request with a model selection. If that model is unavailable or the history has no selection, the adapter uses the current default.
+
+## Commands and skills
+
+- Send `/skills` to refresh completions and list the skills available in this workspace.
+- Start a message with `/$skill-name` followed by your instructions to invoke a listed skill. Unknown names and paths remain plain text.
+- Send `/compact` to summarize the conversation when the Shared Server offers this command. You can cancel it like a regular turn. The adapter reports success only after the server completes a checkpoint.
 
 ## Network approvals and unsupported requests
 
@@ -56,3 +68,5 @@ Other clients can see inline user images live and when loading history. The adap
 Run `agy-acp usage` to print account quota and reset times in Markdown. It asks the Shared Server to refresh the quota without opening a conversation. The five-second timeout includes server startup. If the query fails, the command exits with a nonzero status and leaves standard output empty.
 
 In an active conversation, send `/usage` to refresh the same quota and include the session's context usage when available.
+
+The editor shows the current usage and effective window reported together by the Shared Server. A custom CLI status line can show the model's full window alongside a percentage based on the effective window and an earlier estimate.
