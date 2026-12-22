@@ -337,12 +337,27 @@ function createFakeSharedServer(home, opts = {}) {
       status: 'CORTEX_STEP_STATUS_DONE',
       userInput: {
         items: body.items || [{ text }],
+        userConfig: body.cascadeConfig,
         media: body.media,
         clientMessageId: body.clientMessageId
       }
     })
     sendStepsUpdate(conv, [userIdx], { status: 'CASCADE_RUN_STATUS_RUNNING' })
 
+    if (body.items[0]?.item?.slashCommand?.info?.name === 'compact') {
+      const idx = conv.steps.length
+      conv.steps.push({
+        type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+        status: 'CORTEX_STEP_STATUS_GENERATING'
+      })
+      sendStepsUpdate(conv, [idx], { status: 'CASCADE_RUN_STATUS_RUNNING' })
+      if (opts.compact === 'hold') return
+      conv.steps[idx].status = opts.compact === 'error'
+        ? 'CORTEX_STEP_STATUS_ERROR'
+        : 'CORTEX_STEP_STATUS_DONE'
+      sendStepsUpdate(conv, [idx], { status: 'CASCADE_RUN_STATUS_IDLE' })
+      return
+    }
     if (text === 'hold' || body.deliveryStrategy === 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION') {
       return
     }
@@ -476,8 +491,22 @@ function createFakeSharedServer(home, opts = {}) {
           return json(200, defaultModels())
         case 'GetPermissionSettings':
           return json(200, { globalPreset: permissionPreset })
-        case 'GetAllSkills':
-          return json(200, { skills: [{ name: 'triage', description: 'Investigate issues' }] })
+        case 'GetSlashCommands': {
+          if (opts.failCommands) return json(500, { code: 'internal', message: 'unavailable' })
+          const commands = (opts.skills ?? ['triage']).map(name => ({
+            info: {
+              name, type: 'SLASH_COMMAND_TYPE_SKILL',
+              definitionPath: '/skills/' + name + '/SKILL.md',
+              modelFacingText: 'Read /skills/' + name + '/SKILL.md'
+            },
+            description: 'Use ' + name
+          }))
+          if (!opts.noCompact) commands.push({
+            info: { name: 'compact', type: 'SLASH_COMMAND_TYPE_SYSTEM', icon: 'collapse_all' },
+            description: 'Compact the conversation'
+          })
+          return json(200, { commands })
+        }
         case 'RetrieveUserQuotaSummary': {
           const replyQuota = () => {
             if (quotaFail) return json(500, { code: 'internal', message: 'quota failed' })

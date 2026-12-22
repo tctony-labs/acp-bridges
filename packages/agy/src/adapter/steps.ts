@@ -237,5 +237,11 @@ export function createStepTracker() {
     return { sessionUpdate: 'usage_update', used, size }
   }
 
-  return { diffStep, diffUsage }
+  function retryQuestion(index: number, key: string) {
+    const state = states.get(index)
+    // Only a subsequent WAITING update may reopen the form.
+    if (state?.waitingKey === key) state.waitingKey = null
+  }
+
+  return { diffStep, diffUsage, retryQuestion }
 }

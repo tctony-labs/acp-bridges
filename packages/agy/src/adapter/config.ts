@@ -72,7 +72,16 @@ export function buildModelCatalog(modelsResponse: Wire, settings: Wire) {
     return { value: id, name: modelsMap[id]?.displayName || id }
   })
 
-  function resolveInitialSelection() {
+  function resolveInitialSelection(savedModel?: string) {
+    if (savedModel) {
+      const id = Object.keys(modelsMap).find(id =>
+        id === savedModel || modelsMap[id].model === savedModel
+      )
+      const restored = id && resolveVariant(id, '')
+      if (restored && seen.has(restored.model)) {
+        return { model: restored.model, thoughtLevel: restored.thoughtLevel }
+      }
+    }
     const settingModel = typeof settings?.model === 'string' ? settings.model : ''
     let variantId = resp.defaultAgentModelId || ''
     if (settingModel) {

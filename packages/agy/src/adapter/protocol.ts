@@ -15,7 +15,6 @@ export class Adapter {
   private forms = false
   private catalog = buildModelCatalog({}, {})
   private mode = 'accept-edits'
-  private commands = [{ name: 'usage', description: 'Show account quota and context usage' }]
   private initialized = false
   private lifetime = new AbortController()
 
@@ -29,20 +28,12 @@ export class Adapter {
         console.error('agy-acp: optional metadata unavailable for %s', method)
         return {}
       })
-    const [models, permissions, skills] = await Promise.all([
+    const [models, permissions] = await Promise.all([
       optional('GetAvailableModels'),
-      optional('GetPermissionSettings'),
-      optional('GetAllSkills')
+      optional('GetPermissionSettings')
     ])
     this.catalog = buildModelCatalog(models, this.server.settings)
     this.mode = presetToMode(permissions.globalPreset)
-    this.commands.length = 1
-    for (const skill of skills.skills ?? []) {
-      if (skill.name && skill.name !== 'usage') {
-        const description = (skill.description || '').split('\n')[0].slice(0, 120)
-        this.commands.push({ name: skill.name, description })
-      }
-    }
     this.forms = Boolean(params.clientCapabilities?.elicitation?.form)
     this.initialized = true
     return {
@@ -128,11 +119,13 @@ export class Adapter {
     let id = params.sessionId
     const create = method === 'session/new'
     const fork = method === 'session/fork'
+    let uris: string[]
     if (create) {
+      uris = [pathToFileURL(resolve(params.cwd || process.cwd())).href]
       const started = await this.server.call(
         'StartCascade',
         {
-          workspaceUris: [pathToFileURL(resolve(params.cwd || process.cwd())).href],
+          workspaceUris: uris,
           source: 'CORTEX_TRAJECTORY_SOURCE_CLI'
         },
         10000
@@ -141,10 +134,10 @@ export class Adapter {
       if (!id) return failure(-32000, 'StartCascade did not return cascadeId')
     } else {
       const meta = await this.server.call('GetConversationMetadata', { conversationId: id })
+      const workspaces: Wire[] = meta.metadata?.workspaces || []
+      uris = workspaces.map((w) => w.workspaceFolderAbsoluteUri).filter(Boolean)
+      if (!uris.length && params.cwd) uris.push(pathToFileURL(resolve(params.cwd)).href)
       if (fork) {
-        const workspaces: Wire[] = meta.metadata?.workspaces || []
-        const uris = workspaces.map((w) => w.workspaceFolderAbsoluteUri).filter(Boolean)
-        if (!uris.length && params.cwd) uris.push(pathToFileURL(resolve(params.cwd)).href)
         const result = await this.server.call(
           'ForkConversation',
           {
@@ -164,11 +157,12 @@ export class Adapter {
       this.server,
       this.catalog,
       this.mode,
-      this.forms
+      this.forms,
+      uris
     )
     try {
       const mode = create ? 'new' : method === 'session/load' ? 'load' : 'resume'
-      await session.open(mode, this.commands)
+      await session.open(mode)
     } catch (error) {
       session.close()
       throw error
