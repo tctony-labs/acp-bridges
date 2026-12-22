@@ -13,7 +13,7 @@ acp-bridges 为 Codex 和 Antigravity 的共享服务提供 ACP 适配器，让�
 | Codex | `@tctony/codex-acp` | `codex-acp` | Codex app-server |
 | Antigravity | `@tctony/agy-acp` | `agy-acp` | Antigravity Shared Server |
 
-两个适配器各自发布 npm 包，独立维护版本。按需安装即可。
+各适配器分别发布 npm 包，独立维护版本。可先[对比适配器功能](FEATURES.md)，再按需安装。
 
 ## 工作原理
 

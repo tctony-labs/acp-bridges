@@ -13,7 +13,7 @@ Start a task in the terminal, follow its progress in your editor, and answer a p
 | Codex | `@tctony/codex-acp` | `codex-acp` | Codex app-server |
 | Antigravity | `@tctony/agy-acp` | `agy-acp` | Antigravity Shared Server |
 
-Each adapter is a separate npm package with its own version. Install only the one you need.
+Each adapter is a separate npm package with its own version. [Compare adapter features (in Chinese)](FEATURES.md) before choosing one.
 
 ## How it works
 
