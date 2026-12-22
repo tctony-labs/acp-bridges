@@ -11,7 +11,7 @@ function manifest(adapter, version) {
 }
 
 test('a release tag selects exactly one adapter and npm channel', () => {
-  for (const adapter of ['agy', 'codex', 'cursor']) {
+  for (const adapter of ['agy', 'codex']) {
     for (const version of ['0.1.0', '0.2.1-rc.2', '1.0.0-next.1']) {
       const pkg = manifest(adapter, version)
       const target = release(adapter + '-acp-v' + version, () => pkg)

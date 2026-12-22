@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['agy-acp-v*', 'codex-acp-v*', 'cursor-acp-v*']
+    tags: ['agy-acp-v*', 'codex-acp-v*']
 
 permissions:
   contents: read
