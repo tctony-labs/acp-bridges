@@ -13,6 +13,15 @@ export const directory = join(home, 'agent-host')
 const leader = join(directory, 'cursor-acp.sock')
 export const socket = leader + '.daemon'
 
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
 export function leaderPid() {
   const control = lstatSync(leader, { throwIfNoEntry: false })
   if (control && (!control.isSocket() || control.uid !== process.getuid?.())) {
@@ -20,7 +29,7 @@ export function leaderPid() {
   }
   try {
     const pid = Number(readFileSync(join(directory, 'cursor-acp.lock'), 'utf8'))
-    if (Number.isSafeInteger(pid) && pid > 1) return pid
+    if (Number.isSafeInteger(pid) && pid > 1 && alive(pid)) return pid
   } catch {
     // There is no leader listening.
   }
@@ -70,12 +79,17 @@ async function start(socket: string, signal: AbortSignal) {
   }
 
   leaderPid()
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!/^(?:CMUXD?|GHOSTTY)_/.test(key) && key !== 'INSIDE_EMACS') env[key] = value
+  }
+  env.GROK_AGENT_HOST_SESSION_TITLER = 'daemon'
   // Concurrent starters contend on Grok's own leader lock. All wait on the same RPC socket.
   const child = spawn('cursor-agent', [
     'agent', 'leader', '--no-exit-on-disconnect', '--relay-on-demand', '--leader-socket', leader
   ], {
     // Let the host own first-prompt titles and cancel generation on a manual rename.
-    env: { ...process.env, GROK_AGENT_HOST_SESSION_TITLER: 'daemon' },
+    env,
     detached: true, stdio: 'ignore', cwd: homedir()
   })
   let failed = false

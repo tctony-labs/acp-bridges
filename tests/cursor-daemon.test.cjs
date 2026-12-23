@@ -14,19 +14,30 @@ const bin = 'packages/cursor/dist/cli.js'
 test('status is passive, cold launch uses one explicit leader and fails safely', async t => {
   const home = mkdtempSync('/tmp/cursor-cold-')
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const env = { HOME: home, GROK_HOME: home, PATH: home + ':' + process.env.PATH }
+  const env = {
+    HOME: home, GROK_HOME: home, PATH: home + ':' + process.env.PATH,
+    CMUX_SURFACE_ID: 's1', CMUXD_SOCKET: 's2', GHOSTTY_RESOURCES_DIR: 'g1',
+    INSIDE_EMACS: 'agent-shell'
+  }
   const marker = join(home, 'launch')
   const leader = join(home, 'agent-host', 'cursor-acp.sock')
+  const lock = join(home, 'agent-host', 'cursor-acp.lock')
   const script = [
     '#!/bin/sh',
     'printf "%s\\n" "$@" > "$GROK_HOME/launch"',
     'echo "$GROK_AGENT_HOST_SESSION_TITLER" >> "$GROK_HOME/launch"',
+    'printf "%s|%s|%s|%s\\n" "$CMUX_SURFACE_ID" "$CMUXD_SOCKET"' +
+      ' "$GHOSTTY_RESOURCES_DIR" "$INSIDE_EMACS" >> "$GROK_HOME/launch"',
     'echo "private-error" >&2',
     'exit 1'
   ]
   writeFileSync(join(home, 'cursor-agent'), script.join('\n'), { mode: 0o700 })
+  mkdirSync(join(home, 'agent-host'), { mode: 0o700 })
+  writeFileSync(lock, '999999')
   assert.match((await run(bin, ['daemon', 'status'], { env })).stdout, /stopped/)
+  assert.match((await run(bin, ['daemon', 'stop'], { env, timeout: 3000 })).stdout, /stopped/)
   assert.ok(!existsSync(marker))
+  await assert.rejects(run(bin, ['deamon', 'status'], { env }), { code: 1 })
   await assert.rejects(run(bin, ['daemon', 'start'], { env, timeout: 4000 }), error => {
     assert.equal(error.code, 1)
     assert.doesNotMatch(error.stderr, /private-error/)
@@ -34,7 +45,7 @@ test('status is passive, cold launch uses one explicit leader and fails safely',
   })
   assert.deepEqual(readFileSync(marker, 'utf8').trim().split('\n'), [
     'agent', 'leader', '--no-exit-on-disconnect', '--relay-on-demand', '--leader-socket', leader,
-    'daemon'
+    'daemon', '|||'
   ])
   rmSync(marker)
   mkdirSync(leader)

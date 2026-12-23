@@ -65,7 +65,7 @@ try {
     } finally {
       host.close()
     }
-  } else if (['daemon', 'deamon'].includes(command) && !rest.length &&
+  } else if (command === 'daemon' && !rest.length &&
       ['status', 'start', 'stop', 'restart'].includes(action)) {
     await daemon(action)
     if (action === 'restart') await daemon('start')
