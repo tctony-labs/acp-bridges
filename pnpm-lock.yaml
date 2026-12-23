@@ -38,6 +38,12 @@ importers:
 
   packages/core: {}
 
+  packages/cursor:
+    devDependencies:
+      '@tctony/acp-core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   '@esbuild/aix-ppc64@0.28.1':
