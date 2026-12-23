@@ -50,9 +50,12 @@ test('usage CLI, daemon status and refusal to stop live work', async t => {
   handlers.ShutdownDaemon = () => ({ code: 'failed_precondition', message: 'fake-secret' })
   await assert.rejects(cli('daemon', 'restart'), e => e.stdout === '' && !/secret/.test(e.stderr))
   assert.equal(requests('ShutdownDaemon')[0].params.onlyIfNoRunningWork, true)
-  assert.match((await cli('usage')).stdout, /75% remaining, resets .+/)
+  const usage = await cli('usage')
+  assert.match(usage.stdout, /75% remaining, resets .+/)
+  assert.equal((await cli('status')).stdout, usage.stdout)
   handlers.GetAccountUsage = () => ({})
   await assert.rejects(cli('usage'), e => e.stdout === '' && e.code === 1)
+  await assert.rejects(cli('status'), e => e.stdout === '' && e.code === 1)
   assert.equal(requests('CreateSession').length, 0)
 })
 

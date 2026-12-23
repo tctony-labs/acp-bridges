@@ -58,7 +58,7 @@ try {
     adapter.close()
   } else if (command === '--version' && !action) {
     console.log(version)
-  } else if (command === 'usage' && !action) {
+  } else if ((command === 'usage' || command === 'status') && !action) {
     const host = new Host(() => {})
     try {
       console.log(await new Account(host).usage())
@@ -71,7 +71,7 @@ try {
     if (action === 'restart') await daemon('start')
     if (action === 'stop') console.log('stopped ' + socket)
   } else {
-    throw new HostError('Usage: cursor-acp [--version | usage | daemon status|start|stop|restart]')
+    throw new HostError('Usage: cursor-acp [--version | usage | status | daemon status|start|stop|restart]')
   }
 } catch (error) {
   const reason = error instanceof HostError ? error.message : 'agent-host unavailable'
