@@ -43,7 +43,13 @@ flowchart LR
 | `cursor-acp daemon start` | 启动或复用，等待 RPC 就绪 |
 | `cursor-acp daemon stop` | 向专用 socket 请求安全停机，有正在执行的工作时拒绝停机 |
 | `cursor-acp daemon restart` | 安全停机成功后重新启动，已保存会话可恢复订阅 |
-| `cursor-acp usage` | 查询套餐剩余比例、重置时间和服务返回的额外消费及限额，不创建会话 |
+| `cursor-acp usage`、`cursor-acp status` | 查询单个套餐周期的剩余比例、重置时间和服务返回的额外消费及限额，不创建会话 |
+
+### 会话标题
+
+`cursor-acp` 启动 leader 时设置 `GROK_AGENT_HOST_SESSION_TITLER=daemon`。Grok Build 2.0.25 会在收到首条有效文字后异步生成并保存标题。生成期间手动改名会取消自动命名。通过 `WatchSessions` 接收标题变化，列表在缺少标题时用最近一轮的用户文本预览。
+
+已运行的旧服务不会自动获得这个启动设置。等任务结束并关闭使用该服务的终端后，运行一次 `cursor-acp daemon restart`。重启会断开原有连接。
 
 ## 登录和权限
 
@@ -53,12 +59,13 @@ flowchart LR
 
 ## ACP 功能
 
-支持 ACP v1 和 v2。通过 `session/list`、`session/load` 或 `session/resume` 找回本地历史，v2 使用 `session/resume` 的 `replayFrom` 指定回放。可以分叉、改名、归档和关闭会话。旧版官方 ACP 留下的会话需要先由当前 agent-host 读到。若旧窗口仍占用写入权，先关闭旧窗口再重试。
+支持 ACP v1 和 v2。通过 `session/list`、`session/load` 或 `session/resume` 找回本地历史，v2 使用 `session/resume` 的 `replayFrom` 指定回放。可以分叉、改名、归档和关闭会话。旧版官方 ACP 留下的会话需要先由当前 agent-host 读到。若旧窗口仍占用写入权，先关闭旧窗口再重试。2.0.25 可分叉同版官方 ACP 已保存的会话。更老的独立存储需要先迁移，适配器不会自动导入。
 
 - 模型、推理、快速模式和 `context` 选项取自服务的模型目录。模型没有相应参数时会省略该选项。`usage_update` 的 `used` 和 `size` 表示当前上下文用量和上限。回合结束时另行汇报服务提供的 Token 明细。
 - 支持文本、内嵌资源和 PNG、JPEG、WebP、GIF 图片。运行中用 `_session/steering` 追加图文。使用 `session/cancel` 中断任务。
+- v2 的 `session/prompt` 支持 `idempotencyKey`。恢复会话时，适配器从服务快照的近期消息 ID 和本次回放的历史中识别已发送的请求。早于快照且没有回放的消息、两个客户端同时首次发送的请求均无法保证去重。
 - 通过 `session/push` 或 v2 更新跟随外部回合。工具活动、文字、思考和用户图片可以回放，部分历史工具仅有摘要。问答由 `elicitation/create` 展示，另一端答复后撤回对应请求。
-- 新建和分叉时支持 `additionalDirectories`。支持文本型 `systemPrompt` 追加。非空 `mcpServers` 覆盖会被拒绝。
+- 新建和分叉时用 `additionalDirectories` 指定工作区。加载或恢复时，额外目录仅用于当前连接的技能发现、提示上下文和权限请求，不改变会话保存的工作区。只读模式不会申请写入权限。`workspace` 模式会请求额外可写路径，2.0.25 实测 Shell 仍可能拒绝写入。支持文本型 `systemPrompt` 追加。非空 `mcpServers` 覆盖会被拒绝。
 
 | 会话命令 | 行为 |
 | --- | --- |

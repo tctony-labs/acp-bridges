@@ -35,6 +35,8 @@ Codex uses WebSocket over a Unix socket. Antigravity and Cursor use Connect RPC.
 
 Set the editor’s ACP command to `cursor-acp`. To follow the same session in a terminal, run `cursor-acp daemon start`, then select that session with `cursor-agent --leader --leader-socket "${GROK_HOME:-$HOME/.grok}/agent-host/cursor-acp.sock"`. The first session loads the existing login and model catalog. Subsequent windows reuse the service. See the [Cursor setup and command reference (Chinese)](packages/cursor/README.md).
 
+The shared service generates a title from the first text prompt. Run `cursor-acp usage` or `cursor-acp status` to check your allowance without opening a session.
+
 ## Shared sessions
 
 - **Follow the conversation.** Prompts from other clients appear alongside responses and tool activity. Your own messages appear only once.

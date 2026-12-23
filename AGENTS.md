@@ -8,6 +8,8 @@
 
 `pnpm test:cursor` 构建适配器，使用模拟 agent-host 测试 ACP 和独立安装。真实服务联调使用 `node --test scripts/cursor-smoke.cjs`，会新建并归档两个测试会话。区分冷启动和复用已有进程的耗时，同时核对 leader 和 agent-host 的 PID。终端联调按照 [Cursor 包文档](packages/cursor/README.md) 指定同一个 leader socket。
 
+验证自动标题时使用隔离的 `GROK_HOME` 启动新 leader，检查首条文字、另一端提前改名和列表恢复。真实标题测试需要发送模型消息，默认 smoke 测试不发送。
+
 联调时只记录方法、耗时、状态和必要的计数。不要打印登录文件、认证请求、原始日志或用户消息。模拟服务覆盖 MCP 重连和停机拒绝，不要为了测试刷新正在使用的 MCP 或终止其他会话。
 
 # 发布 npm 包
