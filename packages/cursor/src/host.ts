@@ -154,7 +154,9 @@ export class Host {
   private request(method: string, params: Wire, signal: AbortSignal, streaming: boolean) {
     const service = method === 'SetSessionPermissionMode'
       ? 'grok.agenthost.v1.GrokAgentHostService' : 'agent.v1.AgentHostService'
-    if (!this.connection) throw new HostError('agent-host disconnected')
+    if (!this.connection || this.connection.closed || this.connection.destroyed) {
+      throw new HostError('agent-host disconnected')
+    }
     const req = this.connection.request({
       ':path': '/' + service + '/' + method, ':method': 'POST',
       'content-type': streaming ? 'application/connect+json' : 'application/json',
@@ -171,10 +173,15 @@ export class Host {
   }
 
   async call(method: string, params: Wire): Promise<Wire> {
-    const req = this.request(method, params, AbortSignal.timeout(15000), false)
+    const req = this.request(method, params, AbortSignal.timeout(30000), false)
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
-    const response = JSON.parse(Buffer.concat(chunks).toString())
+    let response: Wire
+    try {
+      response = JSON.parse(Buffer.concat(chunks).toString())
+    } catch {
+      throw new HostError('agent-host ' + method + ' failed')
+    }
     if (response.code) throw rpcError(method, response)
     return response
   }

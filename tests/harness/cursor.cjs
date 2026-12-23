@@ -112,7 +112,7 @@ async function fixture(t) {
     const data = await handlers[method]?.(params) ?? {}
     if (stream.destroyed) return
     stream.respond({ ':status': data.code ? 400 : 200, 'content-type': 'application/json' })
-    stream.end(JSON.stringify(data))
+    stream.end(typeof data === 'string' ? data : JSON.stringify(data))
   })
   server.listen(socket)
   await once(server, 'listening')

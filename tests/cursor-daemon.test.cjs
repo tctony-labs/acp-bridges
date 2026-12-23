@@ -67,6 +67,9 @@ test('usage CLI, daemon status and refusal to stop live work', async t => {
   handlers.GetAccountUsage = () => ({})
   await assert.rejects(cli('usage'), e => e.stdout === '' && e.code === 1)
   await assert.rejects(cli('status'), e => e.stdout === '' && e.code === 1)
+  handlers.GetAccountUsage = () => 'bad-gateway'
+  await assert.rejects(cli('usage'), e => e.stdout === '' &&
+    /agent-host GetAccountUsage failed/.test(e.stderr))
   assert.equal(requests('CreateSession').length, 0)
 })
 
