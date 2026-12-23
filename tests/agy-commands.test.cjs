@@ -118,7 +118,7 @@ test('/compact waits for a checkpoint and handles errors and cancellation', asyn
   assert.doesNotMatch(response(cancelled.seen), /compacted/i)
 })
 
-test('/mcp queries only, reconnect refreshes and waits for state without exposing config', async t => {
+test('/mcp reads state and reconnect waits for a refresh without exposing config', async t => {
   const opts = { mcpLoading: true }
   const { server, client } = await fixture(t, { server: opts })
   const a = client()
