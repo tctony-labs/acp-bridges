@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { hash, randomUUID } from 'node:crypto'
 import { setImmediate as yieldToClient, setTimeout as delay } from 'node:timers/promises'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
@@ -39,6 +39,7 @@ export class Session {
   private push: Push
   private pending = new Map<string, number>()
   private tracker
+  private keyed = new Map<string, Promise<Response>>()
   private insertions = new Map<string, Prompt['finish']>()
   private foreground?: TurnUsage
   private state = 'idle'
@@ -369,6 +370,10 @@ export class Session {
         if (this.foreground && !snapshot && step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
           this.turnFailed = true
         }
+        // Recover deterministic client IDs from retained history, even without replay.
+        if (messageId && !this.keyed.has(messageId)) {
+          this.keyed.set(messageId, Promise.resolve({ result: { messageId } }))
+        }
         const finish = this.insertions.get(messageId)
         if (finish) {
           this.insertions.delete(messageId)
@@ -467,7 +472,31 @@ export class Session {
     return details.join('  \n') + '\n\n' + await readQuota(this.server, this.usage)
   }
 
-  async prompt(blocks: Wire[], steer = false): Promise<Response> {
+  async prompt(blocks: Wire[], steer: boolean, key?: unknown): Promise<Response> {
+    if (!this.v2 || key == null) return this.submit(blocks, steer, randomUUID())
+    if (typeof key !== 'string' || !key || [...key].length > 255) {
+      return failure(-32602, 'Invalid idempotencyKey')
+    }
+
+    // Keep the UUID shape used by Shared Server clients and never send the raw key.
+    const digest = hash('sha256', JSON.stringify([this.id, key]))
+    const id = [digest.slice(0, 8), digest.slice(8, 12), '8' + digest.slice(13, 16),
+      'a' + digest.slice(17, 20), digest.slice(20, 32)].join('-')
+    const existing = this.keyed.get(id)
+    if (existing) return existing
+    const pending = this.submit(blocks, steer, id)
+    this.keyed.set(id, pending)
+    try {
+      const response = await pending
+      if ('error' in response) this.keyed.delete(id)
+      return response
+    } catch (error) {
+      this.keyed.delete(id)
+      throw error
+    }
+  }
+
+  private async submit(blocks: Wire[], steer: boolean, clientMessageId: string): Promise<Response> {
     if (!steer && !this.v2 && (this.local || this.running)) {
       return failure(-32000, 'Session busy')
     }
@@ -484,7 +513,6 @@ export class Session {
     if (steer && !this.running) {
       return { result: { outcome: 'promptRequired' } }
     }
-    const clientMessageId = randomUUID()
     const command = !steer && blocks.every(b => b?.type === 'text') && plainText.trim()
     const match = command && /^\/(usage|status|skills|rename|mcp)(?:\s+([\s\S]+))?$/.exec(command)
     if (match) {

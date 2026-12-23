@@ -174,3 +174,64 @@ test('v2 empty replay, held prompts and disconnect', async t => {
   await until(() => a.child.exitCode !== null)
   assert.equal(server.calls.filter(c => c.method === 'CancelCascadeInvocation').length, 1)
 })
+
+test('v2 keyed retries wait for insertion and reuse its ID after a new connection', async t => {
+  const { client, server, home, until } = await fixture(t, { server: { holdInsertion: true } })
+  const a = client()
+  const sessionId = await open(a, home)
+  const params = { ...promptParams(sessionId, 'same'), idempotencyKey: 'private-test-key' }
+  const sends = () => server.calls.filter(c => c.method === 'SendUserCascadeMessage')
+  a.request(12, 'session/prompt', params)
+  a.request(13, 'session/prompt', params)
+  await until(() => sends().length)
+  a.request(14, 'session/options', { cwd: home })
+  assert.deepEqual((await response(a, 14)).seen.map(m => m.id), [14])
+  const conv = server.conversations.get(sessionId)
+  const { items, clientMessageId } = sends()[0].body
+  assert.ok(!JSON.stringify(sends()).includes(params.idempotencyKey))
+  conv.steps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items, clientMessageId } })
+  server.sendStepsUpdate(conv, [0], { status: 'CASCADE_RUN_STATUS_RUNNING' })
+  const first = await response(a, 12)
+  const retry = await response(a, 13)
+  assert.equal(first.msg.result.messageId, clientMessageId)
+  assert.deepEqual(retry.msg.result, first.msg.result)
+  assert.ok(!JSON.stringify(first.seen).includes(params.idempotencyKey))
+  a.child.stdin.end()
+  const b = await init(client())
+  b.request(15, 'session/resume', { sessionId })
+  await response(b, 15)
+  b.request(16, 'session/prompt', params)
+  const resumed = await response(b, 16)
+  assert.deepEqual(resumed.msg.result, first.msg.result)
+  assert.equal(resumed.seen.length, 1)
+  assert.equal(sends().length, 1)
+})
+
+test('v2 validates keys, forgets failures and distinguishes deliberate repeats', async t => {
+  const { client, home, server } = await fixture(t)
+  const a = client()
+  const sessionId = await open(a, home)
+  const submit = async (idempotencyKey, text = 'hold') => {
+    a.request(12, 'session/prompt', { ...promptParams(sessionId, text), idempotencyKey })
+    return (await response(a, 12)).msg
+  }
+  for (const key of ['', 123, false, {}, '😀'.repeat(256)]) {
+    assert.equal((await submit(key)).error.code, -32602)
+  }
+  const conv = server.conversations.get(sessionId)
+  server.conversations.delete(sessionId)
+  assert.ok((await submit('retry')).error)
+  server.conversations.set(sessionId, conv)
+  const first = (await submit('retry')).result
+  assert.ok(first.messageId)
+  assert.deepEqual((await submit('retry')).result, first)
+  const ids = [first.messageId]
+  for (const key of ['Retry', '😀'.repeat(255), null, undefined]) {
+    ids.push((await submit(key)).result.messageId)
+  }
+  assert.equal(new Set(ids).size, 5)
+  assert.equal(conv.steps.length, 5)
+  const rename = await submit('local', '/rename Example')
+  assert.deepEqual((await submit('local', '/rename Example')).result, rename.result)
+  assert.equal(server.calls.filter(c => c.method === 'UpdateConversationAnnotations').length, 1)
+})

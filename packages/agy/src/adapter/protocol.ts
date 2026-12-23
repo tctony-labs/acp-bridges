@@ -248,8 +248,9 @@ export class Adapter {
       }
       switch (method) {
         case 'session/prompt':
+          return await session.prompt(params.prompt, false, params.idempotencyKey)
         case '_session/steering':
-          return await session.prompt(params.prompt, method === '_session/steering')
+          return await session.prompt(params.prompt, true)
         case 'session/cancel':
           await session.cancel()
           return { result: {} }
