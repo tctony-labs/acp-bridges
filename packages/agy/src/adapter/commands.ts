@@ -1,7 +1,8 @@
 import type { Wire } from '../shared-server/connect'
 
 const builtins = [
-  { name: 'usage', description: 'Show account quota and context usage' },
+  { name: 'usage', description: 'Show session settings, context and account quota' },
+  { name: 'status', description: 'Show session settings, context and account quota' },
   { name: 'rename', description: 'Rename the current session' },
   { name: 'skills', description: 'Refresh and list available skills' }
 ]

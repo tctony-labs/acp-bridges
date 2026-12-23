@@ -9,6 +9,7 @@ import { buildModelCatalog } from './config'
 import { createStepTracker } from './steps'
 import { buildInteractionReply, buildInteractionRequest } from './interactions'
 import { promptBlocksToMessage } from './turns'
+import { uriToPath } from './tools'
 import { readQuota } from './usage'
 
 type Interaction = { index: number; step: Wire; key: string; kind: string }
@@ -389,6 +390,17 @@ export class Session {
     for (const key of this.pending.keys()) this.withdraw(key)
   }
 
+  private async status() {
+    const { model, thoughtLevel, mode } = this.selection
+    const details = [
+      'Model: ' + (model || 'unavailable') + (thoughtLevel ? ' (' + thoughtLevel + ')' : ''),
+      'Mode: ' + mode,
+      ...this.workspaceUris.map(uri => 'Directory: ' + uriToPath(uri)),
+      'Session: ' + this.id
+    ]
+    return details.join('  \n') + '\n\n' + await readQuota(this.server, this.usage)
+  }
+
   async prompt(blocks: Wire[], steer = false): Promise<Response> {
     if (!steer && (this.local || this.running)) return failure(-32000, 'Session busy')
     if (!Array.isArray(blocks)) return failure(-32602, 'Empty prompt')
@@ -413,14 +425,12 @@ export class Session {
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
       return { result: { stopReason: 'end_turn' } }
     }
-    if (command === '/usage' || command === '/skills') {
+    if (command === '/usage' || command === '/status' || command === '/skills') {
       if (command === '/skills') {
         if (!(await this.refreshCommands())) return failure(-32000, 'Could not refresh skills')
         this.publishCommands()
       }
-      const text = command === '/usage'
-        ? await readQuota(this.server, this.usage)
-        : this.commands.listSkills()
+      const text = command === '/skills' ? this.commands.listSkills() : await this.status()
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
       return { result: { stopReason: 'end_turn' } }
     }

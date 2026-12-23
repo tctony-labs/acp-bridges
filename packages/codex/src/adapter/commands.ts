@@ -8,6 +8,7 @@ const builtins = [
   ['mcp', 'Show the status of the MCP servers, or reconnect them.', '[reconnect]'],
   ['skills', 'List available skills.'],
   ['status', 'Display session configuration and token usage.'],
+  ['usage', 'Display session configuration and token usage.'],
   ['review', 'Review uncommitted changes, or review with custom instructions.',
     'optional review instructions'],
   ['review-branch', 'Review changes relative to a base branch.', 'branch name'],
@@ -109,6 +110,7 @@ export class Commands {
         options.set('collaboration_mode', mode)
         return mode === 'plan' ? 'Plan mode enabled.' : 'Plan mode disabled.'
       }
+      case 'usage':
       case 'status': return this.status(options)
       case 'skills': {
         await this.loadSkills()

@@ -35,9 +35,16 @@ test('usage reads quota directly without a session, ACP handshake or stdin EOF',
   const { sessionId } = await a.open()
   a.request(7, 'session/prompt', promptParams(sessionId, '/usage'))
   const { seen } = await a.readUntil(m => m.id === 7)
-  assert.ok(seen.some(m => m.params?.update?.content?.text === stdout))
+  const text = frames => frames.map(m => m.params?.update?.content?.text).join('')
+  assert.ok(text(seen).endsWith(stdout))
+  assert.match(text(seen), /gemini-4-neon/)
+  assert.ok(text(seen).includes(f.home))
+  a.request(8, 'session/prompt', promptParams(sessionId, '/status'))
+  assert.equal(text((await a.readUntil(m => m.id === 8)).seen), text(seen))
+  assert.ok(!f.server.calls.some(c => c.method === 'SendUserCascadeMessage'))
   const queries = f.server.calls.filter(c => c.method === 'RetrieveUserQuotaSummary')
-  assert.deepEqual(queries.map(c => c.body), [{ forceRefresh: true }, { forceRefresh: true }])
+  assert.equal(queries.length, 3)
+  for (const query of queries) assert.deepEqual(query.body, { forceRefresh: true })
 })
 
 test('usage rejects extra arguments, failed RPCs and empty quota without output', async t => {
