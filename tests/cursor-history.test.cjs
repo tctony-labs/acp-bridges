@@ -160,3 +160,55 @@ test('daemon-generated title reaches both clients once and survives reload', asy
   assert.equal(f.requests('SetSessionTitle').length, 0)
   assert.equal(f.requests('SendAction').length, 1)
 })
+
+test('replay keeps tool failures, search results, MCP text and later replies', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  const data = page('one')
+  const calls = [
+    [8, field(1, 'absent'), 2, field(1, 'missing file')],
+    [12, field(1, 'target'), 4, field(2, 'protected')],
+    [1, field(1, 'sleep 10'), 3, Buffer.from([24, 10])],
+    [4, field(2, '*.ts'), 1, field(3, 'index.ts')],
+    [5, field(1, 'needle'), 1, field(4, field(2, field(2, field(1, 'match.txt'))))],
+    [15, field(5, 'lookup'), 1, field(1, field(1, field(1, 'MCP text')))],
+    [15, field(5, 'lookup'), 1, Buffer.from([16, 1])],
+    [23, field(1, 'Choose'), 1, field(1, Buffer.concat([field(2, 'a'), field(2, 'b')]))],
+    [37, field(1, 'https://example.org'), 1, field(2, 'page body')],
+    [8, field(1, 'large'), 1, field(10, 'body')],
+    [12, field(1, 'file'), 1, Buffer.concat([field(5, '+b'), field(6, 'a'), field(7, 'b')])]
+  ]
+  const refs = calls.map(([tag, args, outcome, value], index) => {
+    const id = 'c' + index
+    const body = Buffer.concat([field(1, args), field(2, field(outcome, value))])
+    const call = Buffer.concat([field(tag, body), field(57, id)])
+    const step = field(2, index === 3 ? field(34, field(5, call)) : call)
+    data.blobs.push({ blobId: key(id), data: key(step) })
+    return field(2, id)
+  })
+  data.blobs.push({ blobId: key('body'), data: key('from blob') })
+  data.blobs[0].data = key(field(1, Buffer.concat([field(1, 'user'), ...refs, field(2, 'text')])))
+  f.handlers.ListSessionTurns = () => ({ page: data })
+  const { updates } = (await a.call('_session/read', { sessionId })).result
+  const tools = updates.filter(u => u.toolCallId)
+  assert.deepEqual(tools.map(u => u.toolCallId), calls.map((_, i) => 'c' + i))
+  assert.deepEqual(tools.filter(u => u.status === 'failed').map(u => u.toolCallId),
+    ['c0', 'c1', 'c2', 'c6'])
+  const text = index => tools[index].content[0].content.text
+  assert.equal(text(0), 'missing file')
+  assert.equal(text(1), 'protected')
+  assert.match(text(2), /timeout/i)
+  assert.equal(text(3), 'index.ts')
+  assert.equal(text(4), 'match.txt')
+  assert.equal(text(5), 'MCP text')
+  assert.match(tools[5].title, /lookup/)
+  assert.equal(text(7), 'a, b')
+  assert.equal(text(8), 'page body')
+  assert.equal(text(9), 'from blob')
+  assert.equal(text(10), '+b')
+  assert.equal(tools[10].rawOutput.success.beforeFullFileContent, 'a')
+  assert.equal(tools[10].rawOutput.success.afterFullFileContent, 'b')
+  assert.equal(updates.at(-1).content.text, 'answer one')
+  assert.equal(f.requests('SendAction').length, 0)
+})

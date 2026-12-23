@@ -30,36 +30,118 @@ function fields(bytes?: Buffer) {
   }
 }
 
-function stepUpdates(bytes: Buffer, id: string, v2: boolean): Wire[] {
+type Fields = ReturnType<typeof fields>
+
+const tools = new Map([
+  [1, 'shell'], [3, 'delete'], [4, 'glob'], [5, 'grep'], [8, 'read'], [9, 'updateTodos'],
+  [10, 'readTodos'], [12, 'edit'], [13, 'ls'], [14, 'readLints'], [15, 'mcp'], [16, 'semSearch'],
+  [17, 'createPlan'], [18, 'webSearch'], [19, 'task'], [23, 'askQuestion'], [24, 'fetch'],
+  [37, 'webFetch'], [1000, 'execute']
+])
+
+function grepLines(output: Fields) {
+  const results = output.all(4).map(entry => fields(entry).first(2))
+  if (output.first(5)) results.push(output.first(5))
+  return results.flatMap(bytes => {
+    const result = fields(bytes)
+    if (result.first(1)) return fields(result.first(1)).all(1).map(fields)
+      .map(row => row.text(1) + ': ' + (row.integer(2) ?? 0))
+    if (result.first(2)) return fields(result.first(2)).all(1).map(file => file.toString())
+    return fields(result.first(3)).all(1).map(fields).flatMap(file =>
+      file.all(2).map(fields).map(line =>
+        [file.text(1), line.integer(1), line.text(2)].filter(Boolean).join(':')))
+  })
+}
+
+function toolLines(name: string, output: Fields) {
+  switch (name) {
+    case 'glob': return output.all(3).map(file => file.toString())
+    case 'grep': return grepLines(output)
+    case 'ls': {
+      const root = fields(output.first(1))
+      return [...root.all(2), ...root.all(3)].map(entry => fields(entry).text(1))
+    }
+    case 'readLints': return output.all(1).map(fields).flatMap(file =>
+      file.all(2).map(fields).map(d => file.text(1) + ': ' + d.text(3)))
+    case 'mcp': return output.all(1).map(item => fields(fields(item).first(1)).text(1))
+    case 'webSearch': return output.all(1).map(fields).map(item => item.text(2))
+    case 'askQuestion': return output.all(1).map(fields).map(answer =>
+      [...answer.all(2), answer.text(3)].filter(Boolean).join(', '))
+    case 'updateTodos':
+    case 'readTodos': return output.all(1).map(fields).map(todo => todo.text(2))
+    case 'webFetch':
+    case 'fetch': return [output.text(2)]
+    case 'task': return [output.text(5)]
+    case 'semSearch':
+    case 'execute': return [output.text(1)]
+    default: return []
+  }
+}
+
+function toolDetails(name: string, result: Fields, blobs: Map<string, Buffer>) {
+  const tag = [1, 2, 3, 4, 5, 6, 7].find(id => result.first(id))
+  if (!tag) return
+  const out = fields(result.first(tag))
+  if (name === 'shell') {
+    if (tag === 3) return { failure: { message: 'Shell timeout', timeoutMs: out.integer(3) } }
+    if (tag > 3) return { failure: { message: out.text(3) } }
+    const stdout = out.text(5)
+    const stderr = out.text(6)
+    return { [tag === 1 ? 'success' : 'failure']: {
+      stdout: stdout || (stderr ? undefined : out.text(tag === 1 ? 10 : 9)),
+      stderr, exitCode: out.integer(3) ?? 0, signal: out.text(4)
+    } }
+  }
+  if (tag !== 1) {
+    if (tag === 4 && (name === 'askQuestion' || name === 'execute')) return { async: {} }
+    if (name === 'ls' && tag === 4) return { failure: { message: 'Directory listing timeout' } }
+    const pathError = ['delete', 'edit', 'ls', 'fetch'].includes(name) ||
+      name === 'webFetch' && tag === 2
+    const message = pathError ? out.text(2) || out.text(1000) || out.text(1) : out.text(1)
+    return { failure: { message } }
+  }
+  if (name === 'edit') return { success: {
+    linesAdded: out.integer(3), linesRemoved: out.integer(4), diffString: out.text(5),
+    beforeFullFileContent: out.text(6), afterFullFileContent: out.text(7)
+  } }
+  if (name === 'read') {
+    const content = out.text(1) ?? blobs.get(out.ref(10) ?? '')?.toString()
+    return { success: { content } }
+  }
+  const content = toolLines(name, out).filter(Boolean).join('\n')
+  return name === 'mcp' && out.integer(2) ? { failure: { content } } : { success: { content } }
+}
+
+function stepUpdates(bytes: Buffer, id: string, v2: boolean, blobs: Map<string, Buffer>): Wire[] {
   const step = fields(bytes)
   if (step.first(1)) return [chunk('agent_message_chunk', fields(step.first(1)).text(1) ?? '', id)]
   if (step.first(3)) return [chunk('agent_thought_chunk', fields(step.first(3)).text(1) ?? '', id)]
   if (!step.first(2)) return []
-  const call = fields(step.first(2))
-  const names = new Map([
-    [1, 'shell'], [3, 'delete'], [4, 'glob'], [5, 'grep'], [8, 'read'], [9, 'updateTodos'],
-    [12, 'edit'], [13, 'ls'], [15, 'mcp'], [18, 'webSearch'], [19, 'task'], [23, 'askQuestion']
-  ])
-  const [tag, name] = [...names].find(([tag]) => call.first(tag)) ?? [0, 'tool']
+  const saved = fields(step.first(2))
+  const truncated = fields(saved.first(34))
+  const original = blobs.get(truncated.ref(1) ?? '')
+  const call = saved.first(34) ? fields(fields(original).first(2) ?? truncated.first(5)) : saved
+  const [tag, name] = [...tools].find(([tag]) => call.first(tag)) ?? [0, 'tool']
   const body = fields(call.first(tag))
   const args = fields(body.first(1))
-  const result = fields(body.first(2))
-  const output = fields(result.first(1) ?? result.first(2))
-  const detailsByTool: Wire = {
-    shell: { stdout: output.text(5), stderr: output.text(6), exitCode: output.integer(3) ?? 0 },
-    read: { content: output.text(1) },
-    edit: { linesAdded: output.integer(3), linesRemoved: output.integer(4),
-      diffString: output.text(5) }
-  }
-  const failed = !result.first(1) && ['shell', 'edit', 'read'].includes(name)
-
-  const details = {
-    args: name === 'shell' ? { command: args.text(1) }
-      : [3, 8, 12, 13].includes(tag) ? { path: args.text(1) } : {},
-    result: { [failed ? 'failure' : 'success']: detailsByTool[name] ?? {} }
-  }
-  const event = { callId: call.text(57) || id, toolCall: { [name + 'ToolCall']: details } }
-  const update = tool(event, true, v2)
+  const input: Wire = {}
+  if (name === 'shell') input.command = args.text(1)
+  if (['delete', 'read', 'edit', 'ls'].includes(name)) input.path = args.text(1)
+  if (name === 'grep') Object.assign(input, { pattern: args.text(1), path: args.text(2) })
+  if (name === 'glob') Object.assign(input, { globPattern: args.text(2), path: args.text(1) })
+  if (name === 'mcp') input.toolName = args.text(5) || args.text(1)
+  if (['webFetch', 'fetch'].includes(name)) input.url = args.text(1)
+  if (['semSearch', 'webSearch'].includes(name)) input.query = args.text(1)
+  if (name === 'askQuestion') input.title = args.text(1)
+  if (name === 'task') input.description = args.text(1)
+  const result = toolDetails(name, fields(body.first(2)), blobs)
+  const toolCall = { [name + 'ToolCall']: { args: input, result } }
+  const callId = call.text(57) || saved.text(57) || id
+  const done = !!result || !!saved.first(34) || saved.integer(60) != null || !tag
+  const update = tool({ callId, toolCall }, done, v2)
+  const label = input.toolName || input.query || input.url || input.title || input.description
+  if (label) update.title = name + ' ' + label
+  if (!result && done) update.title += ' (result unavailable)'
   if (!v2) update.sessionUpdate = 'tool_call'
   return [update]
 }
@@ -112,7 +194,7 @@ export async function history(host: Host, sessionId: string, v2: boolean,
       for (const ref of turn.all(2)) {
         const key = ref.toString('base64')
         const step = blobs.get(key)
-        if (step) updates.push(...stepUpdates(step, key, v2))
+        if (step) updates.push(...stepUpdates(step, key, v2, blobs))
       }
     }
     pages.unshift(updates)
