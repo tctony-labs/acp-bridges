@@ -156,3 +156,42 @@ test('context tracks Max variants and external changes update the picker', async
   assert.equal(options[1].category, 'speed')
   assert.ok(!options.some(o => o.id === 'context'))
 })
+
+test('restore uses temporary extra directories for skills and respects read-only', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  const { sessionId } = a
+  const cwd = f.home
+  const extra = join(cwd, 'another project')
+  const params = { sessionId, cwd, additionalDirectories: [extra] }
+  const fullPath = join(extra, '.cursor/skills/check/SKILL.md')
+  f.handlers.ListSkills = req => req.sessionId
+    ? { skills: [{ name: 'fix', skill: { description: 'Local' } }] }
+    : { skills: ['fix', 'check'].map(name => ({ name, skill: { fullPath, description: name } })) }
+  const resume = (options = params) => a.call('session/resume', options)
+  assert.equal((await resume({ ...params, additionalDirectories: ['relative'] })).error.code, -32602)
+  const result = await resume()
+  assert.ok(result.result)
+  const skills = result.result.availableCommands.filter(c => c.name.startsWith('$'))
+  assert.deepEqual(skills.map(c => c.description), ['Local', 'check'])
+  assert.deepEqual(f.requests('ListSkills').at(-1).params.workspacePaths, [extra])
+  const send = async (text, profile) => {
+    fs.writeFileSync(f.config, '[sandbox]\nprofile="' + profile + '"')
+    assert.ok((await a.call('session/prompt', prompt(sessionId, text))).result)
+    f.settle()
+    const count = f.requests('SendAction').length
+    await a.wait(() => a.updates().filter(u => u.stopReason).length === count)
+    return f.requests('PushAgentHostSessionPermissions').at(-1).params.permissions
+      .userConfiguredPolicy
+  }
+  assert.deepEqual(await send('/$check this', 'workspace'),
+    { type: 2, additionalReadwritePaths: [extra] })
+  const message = () => f.requests('SendAction').at(-1).params.action.userMessageAction.userMessage
+  assert.ok(message().selectedContext.extraContext.some(text => text.includes(fullPath)))
+  assert.deepEqual(await send('/$fix it', 'read-only'), { type: 3, additionalReadPaths: [extra] })
+  assert.equal(message().text, '/fix it')
+  f.sessions.get(sessionId).runningTurnId = undefined
+  await resume({ sessionId, cwd })
+  assert.deepEqual(await send('go', 'workspace'), { type: 2 })
+  assert.deepEqual(f.sessions.get(sessionId).workspace.workspacePaths, [cwd])
+})

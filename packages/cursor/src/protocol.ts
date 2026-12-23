@@ -124,13 +124,13 @@ export class Adapter {
       } else if (fork) {
         await host.call('ForkSession', { sessionId: source, forkSessionId: id,
           workspace: { workspacePaths } })
-      } else if (additionalDirectories.length) {
-        return failure(-32602, 'Additional directories require a new session')
       }
       const meta = create ? {} : await metadata(host, id)
       if (!meta) return failure(-32000, 'Session not found')
       const models = new Models(catalog, meta.requestedModel ?? meta)
-      const session = new Session(id, meta.workspace?.workspacePaths?.[0] ?? cwd,
+      const saved = meta.workspace?.workspacePaths ?? []
+      const extra = create || fork ? [] : additionalDirectories.filter(d => !saved.includes(d))
+      const session = new Session(id, saved[0] ?? cwd, extra,
         this.client, host, account, models, this.v2, this.forms, this.push, append,
         () => { void this.recover(session) })
       const replay = method === 'session/load' || params.replayFrom?.type === 'start'

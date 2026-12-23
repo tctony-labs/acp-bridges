@@ -77,7 +77,7 @@ export class Account {
 }
 
 export async function configurePermissions(
-  host: Host, sessionId: string, clientInstanceId: string
+  host: Host, sessionId: string, clientInstanceId: string, extra: string[]
 ) {
   const config: Wire = {}
   for (const file of [join(home, 'config.toml'), process.env.GROK_CONFIG_PATH]) {
@@ -107,10 +107,13 @@ export async function configurePermissions(
     configuredMode: full ? 3 : mode === 'auto' ? 2 : 1,
     hookPermissionMode: full ? 4 : mode === 'auto' ? 3 : 1
   })
+  const userConfiguredPolicy: Wire = { type }
+  if (extra.length && profile === 'workspace') userConfiguredPolicy.additionalReadwritePaths = extra
+  if (extra.length && profile === 'read-only') userConfiguredPolicy.additionalReadPaths = extra
   const result = await host.call('PushAgentHostSessionPermissions', {
     sessionId, clientInstanceId, permissions: {
       approvalMode, autoMode: mode === 'auto', readBoundary: type === 1 ? 1 : 2,
-      userConfiguredPolicy: { type }, promptWorkspaceWrites: !full
+      userConfiguredPolicy, promptWorkspaceWrites: !full
     }
   })
   if (!result.accepted) console.error('cursor-acp: another client may own this session policy')

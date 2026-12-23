@@ -8,34 +8,51 @@ const builtins = [
 ]
 
 export class Commands {
-  private skills = new Map<string, string>()
+  private skills = new Map<string, { description: string; path?: string }>()
 
   constructor(private host: Host, private sessionId: string, private cwd: string,
-    private v2: boolean) {}
+    private v2: boolean, private extra: string[]) {}
 
   get available() {
-    const skills = [...this.skills].map(([name, description]) => ['$' + name, description])
+    const skills = [...this.skills].map(([name, { description }]) => ['$' + name, description])
     return [...builtins, ...skills].map(([name, description]) => ({
       name, description, input: null, ...(this.v2 && { type: 'command' })
     }))
   }
 
   async refresh(clientInstanceId: string, refresh = false) {
-    const result = await this.host.call('ListSkills', {
-      sessionId: this.sessionId, clientInstanceId, refresh
-    })
+    const sources: Wire[] = [{ sessionId: this.sessionId }]
+    if (this.extra.length) sources.push({ workspacePaths: this.extra })
     this.skills.clear()
-    for (const { skill, name, qualifiedName, isDefault } of result.skills ?? []) {
-      if (!skill || skill.disableUserInvocation || skill.parseError) continue
-      const id = isDefault ? name : qualifiedName || name
-      if (id) this.skills.set(id, skill.description || id)
+    for (const source of sources) {
+      const result = await this.host.call('ListSkills', { ...source, clientInstanceId, refresh })
+      for (const { skill, name, qualifiedName, isDefault } of result.skills ?? []) {
+        if (!skill || skill.disableUserInvocation || skill.parseError) continue
+        const id = isDefault ? name : qualifiedName || name
+        if (!id || this.skills.has(id)) continue
+        const path = source.workspacePaths ? skill.fullPath : undefined
+        if (source.workspacePaths && !path) continue
+        this.skills.set(id, { description: skill.description || id, path })
+      }
     }
-    return [...this.skills].map(([key, value]) => '/$' + key + ' — ' + value).join('\n')
+    return [...this.skills].map(([key, value]) => '/$' + key + ' — ' + value.description)
+      .join('\n')
   }
 
-  expand(text: string) {
-    // The host resolves slash mentions against its own catalog and attaches the skill body.
-    return text.replace(/^\/\$(\S+)/, (match, name) => this.skills.has(name) ? '/' + name : match)
+  expand(message: Wire) {
+    const extraContext = []
+    if (this.extra.length) {
+      extraContext.push('Additional working directories: ' + JSON.stringify(this.extra))
+    }
+    const name = message.text.match(/^\/\$(\S+)/)?.[1]
+    const path = this.skills.get(name)?.path
+    if (path) {
+      // The host only expands slash mentions under the original session roots.
+      extraContext.push('Use the skill at ' + JSON.stringify(path) + ' for this request.')
+    } else if (this.skills.has(name)) {
+      message.text = message.text.replace(/^\/\$/, '/')
+    }
+    if (extraContext.length) message.selectedContext.extraContext = extraContext
   }
 
   async mcp(arg: string) {

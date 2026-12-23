@@ -44,13 +44,14 @@ export class Session {
   private thoughtId = randomUUID()
   readonly commands: Commands
 
-  constructor(readonly id: string, private cwd: string, private client: Connection,
+  constructor(readonly id: string, private cwd: string, private extra: string[],
+    private client: Connection,
     readonly host: Host, readonly account: Account, private models: Models, private v2: boolean,
     forms: boolean, private pushEnabled: boolean,
     private systemPrompt: string | undefined, private lost: () => void) {
     this.push = new Push(client, id)
     this.interactions = new Interactions(client, host, id, forms)
-    this.commands = new Commands(host, id, cwd, v2)
+    this.commands = new Commands(host, id, cwd, v2, extra)
   }
 
   get setup() {
@@ -309,12 +310,12 @@ export class Session {
           return
         }
       }
-      message.text = this.commands.expand(message.text)
+      this.commands.expand(message)
       const userContext = { userMessage: message }
       const action = inject ? { injectContextAction: {
         expectedRunId: this.running, injectionId: messageId, userContext
       } } : command === '/compact' ? { summarizeAction: {} } : { userMessageAction: userContext }
-      if (!inject) await configurePermissions(this.host, sessionId, clientInstanceId)
+      if (!inject) await configurePermissions(this.host, sessionId, clientInstanceId, this.extra)
       if (command !== '/compact') this.own.add(messageId)
       const sent = await this.host.call('SendAction', {
         sessionId, clientInstanceId, action, requestedModel: this.models.requested,
