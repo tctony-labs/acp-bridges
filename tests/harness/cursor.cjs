@@ -76,6 +76,9 @@ async function fixture(t) {
       if (!inject) {
         sessions.get(sessionId).runningTurnId = turnId
         event({ turnStarted: { turnId } }, sessionId)
+      } else {
+        const { injectionId } = inject
+        delta({ contextInjectionState: { injectionId, state: { delivered: {} } } }, sessionId)
       }
       const userMessage = (inject?.userContext ?? action.userMessageAction)?.userMessage
       if (userMessage) delta({ userMessageAppended: { userMessage } }, sessionId)

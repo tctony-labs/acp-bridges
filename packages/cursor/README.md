@@ -81,6 +81,7 @@ Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-con
 
 - 模型、推理、快速模式和 `context` 选项取自服务的模型目录。模型没有相应参数时会省略该选项。`usage_update` 的 `used` 和 `size` 表示当前上下文用量和上限。回合结束时另行汇报服务提供的 Token 明细。
 - 支持文本、内嵌资源和 PNG、JPEG、WebP、GIF 图片。运行中用 `_session/steering` 追加图文。使用 `session/cancel` 中断任务。
+- 追加消息收到投递确认后才返回 `injected`。如果消息错过当前回合（`queuedForNextTurn`），适配器会等原回合正常结束后返回 `promptRequired`，Agent Shell 随即自动发起下一轮。其他客户端需要自行按普通消息发送一次。若 Cursor 已为消息创建新回合，适配器返回 `startedNewTurn`，客户端无需重发。
 - v2 的 `session/prompt` 支持 `idempotencyKey`。恢复会话时，适配器从服务快照的近期消息 ID 和本次回放的历史中识别已发送的请求。早于快照且没有回放的消息、两个客户端同时首次发送的请求均无法保证去重。
 - 通过 `session/push` 或 v2 更新跟随外部回合。工具活动、文字、思考和用户图片可以回放，部分历史工具仅有摘要。问答由 `elicitation/create` 展示，另一端答复后撤回对应请求。
 - 新建和分叉时用 `additionalDirectories` 指定工作区。加载或恢复时，额外目录仅用于当前连接的技能发现、提示上下文和权限请求，不改变会话保存的工作区。只读模式不会申请写入权限。`workspace` 模式会请求额外可写路径，2.0.25 实测 Shell 仍可能拒绝写入。支持文本型 `systemPrompt` 追加。非空 `mcpServers` 覆盖会被拒绝。

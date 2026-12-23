@@ -10,7 +10,9 @@ import { Interactions } from './interactions'
 import { Models } from './models'
 
 type Pending = { turnId?: string; finish: (response: Response) => void }
+type Steer = { turnId: string; finish: (response: Response) => void; nextTurn?: boolean }
 const required = { result: { outcome: 'promptRequired' } }
+const missed = { result: { outcome: 'failed' } }
 
 function usage(value?: Wire) {
   if (value?.inputTokens == null || value.outputTokens == null) return {}
@@ -33,6 +35,7 @@ export class Session {
   private local?: Pending
   private sending?: Promise<void>
   private cancelling?: string
+  private steers = new Map<string, Steer>()
   private followUp?: (response: Response) => void
   private context?: Wire
   private turnUsage?: Wire
@@ -231,6 +234,19 @@ export class Session {
     } else {
       this.push.append([], false)
     }
+    for (const [id, steer] of this.steers) {
+      if (steer.turnId !== end.turnId) continue
+      this.steers.delete(id)
+      this.own.delete(id)
+      if (steer.nextTurn && !this.cancelling && end.outcome?.endsWith('_COMPLETED')) {
+        // Agent Shell can submit this as a normal prompt only after it becomes idle.
+        console.error('cursor-acp: late steer, requesting a follow-up prompt')
+        setImmediate(() => steer.finish(required))
+      } else {
+        console.error('cursor-acp: turn ended without confirmed steering delivery')
+        steer.finish(missed)
+      }
+    }
     this.cancelling = undefined
     const followUp = this.followUp
     this.followUp = undefined
@@ -240,6 +256,19 @@ export class Session {
   }
 
   private async delta(delta: Wire) {
+    const receipt = delta.contextInjectionState
+    if (receipt?.state) {
+      const { injectionId, state } = receipt
+      const steer = this.steers.get(injectionId)
+      if (steer && state.queuedForNextTurn) {
+        // Unlike a QUEUE reply to SendAction, this leaves resubmission to the client.
+        steer.nextTurn = true
+      } else if (steer && !state.queued) {
+        this.steers.delete(injectionId)
+        if (!state.delivered) this.own.delete(injectionId)
+        steer.finish(state.delivered ? { result: { outcome: 'injected' } } : missed)
+      }
+    }
     const user = delta.userMessageAppended?.userMessage
     if (user) {
       this.remember(user.messageId)
@@ -354,9 +383,14 @@ export class Session {
       if (!sent.turnId) throw new HostError('Message not accepted')
       if (steer) {
         const delivery = sent.deliveredAs
-        if (delivery?.endsWith('_STEERED')) response = { result: { outcome: 'injected' } }
-        else if (delivery?.endsWith('_QUEUE')) response = { result: { outcome: 'startedNewTurn' } }
-        else throw new HostError('Unexpected steering delivery')
+        if (delivery?.endsWith('_STEERED') && sent.turnId === this.running) {
+          // The event reader waits for sending. Register here, then let it read the receipt.
+          response = new Promise(finish => {
+            this.steers.set(messageId, { turnId: sent.turnId, finish })
+          })
+        } else if (delivery?.endsWith('_QUEUE')) {
+          response = { result: { outcome: 'startedNewTurn' } }
+        } else throw new HostError('Unexpected steering delivery')
       } else if (!this.v2) {
         response = new Promise(finish => { this.local = { turnId: sent.turnId, finish } })
       }
@@ -437,6 +471,8 @@ export class Session {
     this.push.close()
     this.running = undefined
     this.own.clear()
+    for (const steer of this.steers.values()) steer.finish(failure(-32000, 'Session disconnected'))
+    this.steers.clear()
     this.cancelling = undefined
     this.local?.finish(failure(-32000, 'Session disconnected'))
     this.local = undefined
