@@ -10,13 +10,13 @@ Start a task in the terminal, follow its progress in your editor, and answer a p
 
 | Agent | npm package | ACP command | Shared server |
 | --- | --- | --- | --- |
-| Codex | `@tctony/codex-acp` | `codex-acp` | Codex app-server |
-| Antigravity | `@tctony/agy-acp` | `agy-acp` | Antigravity Shared Server |
+| [Codex](packages/codex/README.md) | `@tctony/codex-acp` | `codex-acp` | Codex app-server |
+| [Antigravity](packages/agy/README.md) | `@tctony/agy-acp` | `agy-acp` | Antigravity Shared Server |
 | [Cursor / Grok Build](packages/cursor/README.md) | `@tctony/cursor-acp` | `cursor-acp` | Grok agent-host |
 
-Each adapter is a separate npm package with its own version. [Compare adapter features (in Chinese)](FEATURES.md) before choosing one.
+Each adapter is a separate npm package with its own version. See each package’s README for setup, requirements, and adapter-specific behavior, or [compare adapter features (in Chinese)](FEATURES.md) before choosing one.
 
-Both adapters support ACP v1 and v2. Send `/usage` or `/status` to check session settings, usage and quota. To check quota from a terminal, run `agy-acp usage` or `codex-acp usage`. Both accept `status` as an alias.
+All three adapters support ACP v1 and v2. Send `/usage` or `/status` in a session to check settings, usage, and quota. To check quota from a terminal without opening a session, run the adapter’s `usage` or `status` subcommand (for example, `codex-acp usage`, `agy-acp usage`, or `cursor-acp usage`).
 
 ## How it works
 
@@ -33,16 +33,8 @@ flowchart TD
 
 Codex uses WebSocket over a Unix socket. Antigravity and Cursor use Connect RPC. All three adapters connect directly to the agent’s server.
 
-### Cursor in the terminal and editor
-
-Set the editor’s ACP command to `cursor-acp`. To follow the same session in a terminal, run `cursor-acp daemon start`, then select that session with `cursor-agent --leader --leader-socket "${GROK_HOME:-$HOME/.grok}/agent-host/cursor-acp.sock"`. The first session loads the existing login and model catalog. Subsequent windows reuse the service. See the [Cursor setup and command reference (Chinese)](packages/cursor/README.md).
-
-For phone access, pair your device with `/remote` in the official TUI, close that window, then run `cursor-acp remote start`. Starting the daemon or connecting via ACP attempts to restore [background Remote Control](packages/cursor/README.md#后台远程控制) for paired devices unless paused. This feature requires Python 3.
-
-The shared service generates a title from the first text prompt. Run `cursor-acp usage` or `cursor-acp status` to check your allowance without opening a session.
-
 ## Shared sessions
 
 - **Follow the conversation.** Prompts from other clients appear alongside responses and tool activity. Your own messages appear only once.
-- **Disconnect and resume.** Disconnecting stdio leaves the task running. An explicit ACP v2 `session/close` in Antigravity cancels the session’s foreground work.
+- **Disconnect and resume.** Disconnecting stdio leaves the task running.
 - **Answer once.** Answering a question or resolving a permission request on one client dismisses that request on the others. Unrelated requests stay open.
