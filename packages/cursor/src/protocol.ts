@@ -82,11 +82,15 @@ export class Adapter {
       ? Date.parse(last.updatedAt) + ':' + last.sessionId : undefined
     const rows = sessions.filter((s: Wire) => !cwd ||
       s.workspace?.workspacePaths?.some((path: string) => resolve(path) === resolve(cwd)))
-    const entries = await Promise.all(rows.map(async (s: Wire) => ({
-      sessionId: s.sessionId, cwd: s.workspace?.workspacePaths?.[0] ?? cwd ?? '',
-      title: s.title || await preview(host, s.sessionId).catch(() => undefined),
-      updatedAt: s.updatedAt
-    })))
+    const fallbackCwd = cwd ? resolve(cwd) : ''
+    const entries: Wire[] = []
+    for (let i = 0; i < rows.length; i += 8) {
+      entries.push(...await Promise.all(rows.slice(i, i + 8).map(async (s: Wire) => ({
+        sessionId: s.sessionId, cwd: s.workspace?.workspacePaths?.[0] ?? fallbackCwd,
+        title: s.title || await preview(host, s.sessionId).catch(() => undefined),
+        updatedAt: s.updatedAt
+      }))))
+    }
     return { result: { nextCursor, sessions: entries } }
   }
 
@@ -94,10 +98,13 @@ export class Adapter {
     const create = method === 'session/new'
     const fork = method === 'session/fork'
     const preview = method === 'session/options'
-    const { cwd, additionalDirectories = [], systemPrompt, sessionId: source } = params
-    if (typeof cwd !== 'string' || !isAbsolute(cwd) || !Array.isArray(additionalDirectories) ||
-        additionalDirectories.some(d => typeof d !== 'string' || !isAbsolute(d)) ||
+    const { cwd: rawCwd, additionalDirectories: rawExtra = [], systemPrompt,
+      sessionId: source } = params
+    if (typeof rawCwd !== 'string' || !isAbsolute(rawCwd) || !Array.isArray(rawExtra) ||
+        rawExtra.some(d => typeof d !== 'string' || !isAbsolute(d)) ||
         params.replayFrom && params.replayFrom.type !== 'start') return invalid()
+    const cwd = resolve(rawCwd)
+    const additionalDirectories = rawExtra.map(d => resolve(d))
     if (params.mcpServers != null && !Array.isArray(params.mcpServers)) return invalid()
     if (params.mcpServers?.length) return failure(-32602, 'MCP overrides unsupported')
     if (systemPrompt != null && (systemPrompt.mode !== 'append' ||
@@ -128,7 +135,7 @@ export class Adapter {
       const meta = create ? {} : await metadata(host, id)
       if (!meta) return failure(-32000, 'Session not found')
       const models = new Models(catalog, meta.requestedModel ?? meta)
-      const saved = meta.workspace?.workspacePaths ?? []
+      const saved = (meta.workspace?.workspacePaths ?? []).map((d: string) => resolve(d))
       const extra = create || fork ? [] : additionalDirectories.filter(d => !saved.includes(d))
       const session = new Session(id, saved[0] ?? cwd, extra,
         this.client, host, account, models, this.v2, this.forms, this.push, append,
@@ -187,12 +194,15 @@ export class Adapter {
     try {
       if (method === 'initialize') return this.initialize(params)
       if (!this.initialized) return failure(-32000, 'Initialize first')
+      if (this.v2 && ['authenticate', 'authentication/status', 'session/load', 'session/set_model',
+        'session/set_mode'].includes(method)) return failure(-32601, 'Method not found')
+      if (!this.v2 && method === 'auth/login') return failure(-32601, 'Method not found')
       if (method === 'auth/status' || method === 'authentication/status') {
         const result = this.account.status()
         if (method === 'auth/status') return { result }
         return { result: { type: result.state === 'authenticated' ? 'cursor' : result.state } }
       }
-      if (method === (this.v2 ? 'auth/login' : 'authenticate')) {
+      if (method === 'auth/login' || method === 'authenticate') {
         if (params.methodId !== 'cursor_login') return invalid()
         await this.account.authenticate()
         return { result: {} }
@@ -201,9 +211,6 @@ export class Adapter {
       const sessionId = params.sessionId
       if (['session/new', 'session/options'].includes(method)) {
         return await this.setup(method, params)
-      }
-      if (this.v2 && ['session/load', 'session/set_model', 'session/set_mode'].includes(method)) {
-        return failure(-32601, 'Method not found')
       }
       if (!sessionId || typeof sessionId !== 'string') return invalid()
       if (this.loading.has(sessionId)) return failure(-32000, 'Session busy')

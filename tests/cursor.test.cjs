@@ -196,3 +196,40 @@ test('restore uses temporary extra directories for skills and respects read-only
   assert.deepEqual(await send('go', 'workspace'), { type: 2 })
   assert.deepEqual(f.sessions.get(sessionId).workspace.workspacePaths, [cwd])
 })
+
+test('auth methods respect protocol version, paths normalize and list previews stay bounded',
+  async t => {
+    const f = await fixture(t)
+    const v1 = f.client()
+    await v1.init(1)
+    assert.equal((await v1.call('auth/login', { methodId: 'cursor_login' })).error?.code, -32601)
+    assert.equal((await v1.call('authentication/status')).result?.type, 'cursor')
+    assert.deepEqual((await v1.call('authenticate', { methodId: 'cursor_login' })).result, {})
+    const v2 = f.client()
+    await v2.init(2)
+    assert.equal((await v2.call('authenticate', { methodId: 'cursor_login' })).error?.code, -32601)
+    assert.equal((await v2.call('authentication/status')).error?.code, -32601)
+    assert.deepEqual((await v2.call('auth/login', { methodId: 'cursor_login' })).result, {})
+    const created = await v2.call('session/new', {
+      cwd: f.home + '/', additionalDirectories: [join(f.home, 'sub') + '/']
+    })
+    assert.ok(created.result.sessionId)
+    assert.deepEqual(f.requests('CreateSession').at(-1).params.sessionOptions.workspacePaths,
+      [f.home, join(f.home, 'sub')])
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      sessionId: 'u' + i, workspace: { workspacePaths: [f.home] }
+    }))
+    f.handlers.ListSessions = () => ({ sessions: rows })
+    let active = 0
+    let peak = 0
+    f.handlers.ListSessionTurns = async () => {
+      active++
+      peak = Math.max(peak, active)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      active--
+      return { page: {} }
+    }
+    const list = await v2.call('session/list', { cwd: f.home + '/' })
+    assert.equal(list.result.sessions.length, 12)
+    assert.ok(peak > 1 && peak <= 8)
+  })
