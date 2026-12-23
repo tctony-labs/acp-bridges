@@ -2,7 +2,7 @@
 
 简体中文 · [English](README.en.md)
 
-acp-bridges 为 Codex 和 Antigravity 的共享服务提供 ACP 适配器，让你在终端、编辑器和远程客户端之间共用同一个会话。
+acp-bridges 为 Codex、Antigravity 和 Cursor 的共享服务提供 ACP 适配器，让你在终端、编辑器和远程客户端之间共用同一个会话。
 
 你可以在终端发起任务，在编辑器里跟踪进度，再从另一台设备回答问题。重新打开会话时，你可以查看之前的对话和仍待处理的请求。
 
@@ -12,6 +12,7 @@ acp-bridges 为 Codex 和 Antigravity 的共享服务提供 ACP 适配器，让�
 | --- | --- | --- | --- |
 | Codex | `@tctony/codex-acp` | `codex-acp` | Codex app-server |
 | Antigravity | `@tctony/agy-acp` | `agy-acp` | Antigravity Shared Server |
+| [Cursor / Grok Build](packages/cursor/README.md) | `@tctony/cursor-acp` | `cursor-acp` | Grok agent-host |
 
 各适配器分别发布 npm 包，独立维护版本。可先[对比适配器功能](FEATURES.md)，再按需安装。
 
@@ -28,7 +29,11 @@ flowchart TD
     Server --> Session[共享会话]
 ```
 
-Codex 适配器通过 Unix 套接字建立 WebSocket 连接，Antigravity 适配器使用 Connect RPC。两者都无需额外运行桥接守护进程。
+Codex 适配器通过 Unix 套接字建立 WebSocket 连接，Antigravity 和 Cursor 适配器使用 Connect RPC。三个适配器都直接连接已有的智能体服务。
+
+### Cursor 终端与编辑器
+
+将编辑器的 ACP 启动命令设为 `cursor-acp`。要在终端跟随同一个会话，先运行 `cursor-acp daemon start`，再用 `cursor-agent --leader --leader-socket "${GROK_HOME:-$HOME/.grok}/agent-host/cursor-acp.sock"` 选择同一个会话。首次启动需要加载登录和模型目录，后续窗口复用同一服务。详见 [Cursor 安装、命令和兼容性](packages/cursor/README.md)。
 
 ## 共享会话
 
