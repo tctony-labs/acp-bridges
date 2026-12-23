@@ -47,7 +47,7 @@ test('/skills refreshes completions and skill prompts preserve text and history'
   opts.skills = ['review']
   const refresh = await call(a, 4, 'session/prompt', promptParams(sessionId, '/skills'))
   assert.deepEqual(commands(refresh.seen.find(commands)),
-    ['usage', 'status', 'rename', 'skills', 'compact', '$review'])
+    ['usage', 'status', 'mcp', 'rename', 'skills', 'compact', '$review'])
   assert.match(response(refresh.seen), /\/\$review/)
   assert.equal(sent(server).length, 0)
   opts.failCommands = true
@@ -81,7 +81,7 @@ test('missing commands leave /usage usable and never send /compact as text', asy
   const { client, server } = await fixture(t, { server: opts })
   const a = client()
   const { sessionId } = await a.open()
-  assert.deepEqual(commands(await a.read()), ['usage', 'status', 'rename', 'skills'])
+  assert.deepEqual(commands(await a.read()), ['usage', 'status', 'mcp', 'rename', 'skills'])
   for (const text of ['/compact', '/skills']) {
     const { msg } = await call(a, 4, 'session/prompt', promptParams(sessionId, text))
     assert.ok(msg.error)
@@ -116,4 +116,24 @@ test('/compact waits for a checkpoint and handles errors and cancellation', asyn
   const cancelled = await a.readUntil(m => m.id === 6)
   assert.equal(cancelled.msg.result.stopReason, 'cancelled')
   assert.doesNotMatch(response(cancelled.seen), /compacted/i)
+})
+
+test('/mcp queries only, reconnect refreshes and waits for state without exposing config', async t => {
+  const opts = { mcpLoading: true }
+  const { server, client } = await fixture(t, { server: opts })
+  const a = client()
+  const { sessionId } = await a.open()
+  const run = (id, text) => call(a, id, 'session/prompt', promptParams(sessionId, text))
+  assert.match(response((await run(4, '/mcp')).seen), /demo.*error/)
+  assert.equal((await run(5, '/mcp other')).msg.error.code, -32602)
+  assert.ok(!server.calls.some(c => c.method === 'RefreshMcpServers'))
+  const refreshed = await run(6, '/mcp reconnect')
+  assert.match(response(refreshed.seen), /demo.*ready/)
+  assert.equal(server.calls.filter(c => c.method === 'GetMcpServerStates').length, 3)
+  assert.equal(server.calls.filter(c => c.method === 'RefreshMcpServers').length, 1)
+  opts.failMcp = true
+  const failed = await run(7, '/mcp reconnect')
+  assert.ok(failed.msg.error)
+  assert.doesNotMatch(JSON.stringify([refreshed, failed]) + a.stderr, /private detail/)
+  assert.equal(sent(server).length, 0)
 })

@@ -1,11 +1,34 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import type { SharedServer } from '../shared-server/discovery'
 import type { Wire } from '../shared-server/connect'
 
 const builtins = [
   { name: 'usage', description: 'Show session settings, context and account quota' },
   { name: 'status', description: 'Show session settings, context and account quota' },
+  { name: 'mcp', description: 'List MCP servers or reconnect with /mcp reconnect' },
   { name: 'rename', description: 'Rename the current session' },
   { name: 'skills', description: 'Refresh and list available skills' }
 ]
+
+export async function mcpStatus(server: SharedServer, reconnect: boolean) {
+  try {
+    if (reconnect) await server.call('RefreshMcpServers', { shallow: false })
+    let result = await server.call('GetMcpServerStates')
+    for (let i = 0; reconnect && result.isLoading && i < 10; i++) {
+      await delay(150)
+      result = await server.call('GetMcpServerStates')
+    }
+    // Specs, tool definitions and upstream errors can contain private configuration.
+    const lines = (result.states ?? []).map((state: Wire) => {
+      const status = state.status?.replace(/^MCP_SERVER_STATUS_/, '').toLowerCase()
+      return '- ' + (state.spec?.serverName || 'MCP') + ' (' + (status || 'unknown') + ')'
+    })
+    if (result.isLoading) lines.push('MCP servers are still loading.')
+    return lines.join('\n') || 'No MCP servers.'
+  } catch {
+    throw new Error('Could not ' + (reconnect ? 'refresh' : 'list') + ' MCP servers')
+  }
+}
 
 export class Commands {
   private skills = new Map<string, Wire>()

@@ -4,7 +4,7 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import type { Wire } from '../shared-server/connect'
 import type { SharedServer } from '../shared-server/discovery'
-import { Commands } from './commands'
+import { Commands, mcpStatus } from './commands'
 import { buildModelCatalog } from './config'
 import { createStepTracker } from './steps'
 import { buildInteractionReply, buildInteractionRequest } from './interactions'
@@ -417,20 +417,26 @@ export class Session {
       return { result: { outcome: 'promptRequired' } }
     }
     const command = !steer && blocks.every(b => b?.type === 'text') && plainText.trim()
-    const renameCommand = command && /^\/rename(?:\s+([\s\S]+))?$/.exec(command)
-    if (renameCommand) {
-      const reply = await rename(this.server, this.id, renameCommand[1], this)
-      if ('error' in reply) return reply
-      const text = 'Session renamed to ' + reply.result.title
-      this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
-      return { result: { stopReason: 'end_turn' } }
-    }
-    if (command === '/usage' || command === '/status' || command === '/skills') {
-      if (command === '/skills') {
+    const match = command && /^\/(usage|status|skills|rename|mcp)(?:\s+([\s\S]+))?$/.exec(command)
+    if (match) {
+      const [, name, arg] = match
+      let text: string
+      if (name === 'rename') {
+        const reply = await rename(this.server, this.id, arg, this)
+        if ('error' in reply) return reply
+        text = 'Session renamed to ' + reply.result.title
+      } else if (name === 'mcp') {
+        if (arg && arg !== 'reconnect') return failure(-32602, 'Usage: /mcp [reconnect]')
+        text = await mcpStatus(this.server, arg === 'reconnect')
+      } else if (arg) {
+        return failure(-32602, 'This command takes no arguments')
+      } else if (name === 'skills') {
         if (!(await this.refreshCommands())) return failure(-32000, 'Could not refresh skills')
         this.publishCommands()
+        text = this.commands.listSkills()
+      } else {
+        text = await this.status()
       }
-      const text = command === '/skills' ? this.commands.listSkills() : await this.status()
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
       return { result: { stopReason: 'end_turn' } }
     }
