@@ -29,7 +29,8 @@ function answerQuestions(questions: Wire[], result: Wire) {
     const key = 'question_' + index
     const value = result.content?.[key]
     const options = question.options ?? []
-    const ids = !options.length || value == null ? [] : question.allowMultiple ? value : [value]
+    const empty = !options.length || value == null || (!question.allowMultiple && value === '')
+    const ids = empty ? [] : question.allowMultiple ? value : [value]
     const text = options.length ? result.content?.[key + '_custom'] : value
     if (!Array.isArray(ids) || (!ids.length && !text) ||
         ids.some(id => !options.some((o: Wire) => o.id === id)) ||

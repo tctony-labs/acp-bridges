@@ -254,3 +254,29 @@ test('tool results preserve non-failure error text and read/search kinds', async
   assert.equal(grep.status, 'failed')
   assert.equal(grep.content[0].content.text, 'blocked')
 })
+
+test('single-choice form accepts empty selection with custom answer text', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const options = [{ id: 'a', label: 'One' }, { id: 'b', label: 'Two' }]
+  f.interactions([{
+    interactionId: 'custom-1',
+    interactionQuery: {
+      id: 'query-custom',
+      askQuestionInteractionQuery: {
+        toolCallId: 'q',
+        args: { questions: [{ id: 'single', prompt: 'Pick one', options }] }
+      }
+    }
+  }])
+  const form = await a.wait(() => a.frames.find(m => m.method === 'elicitation/create'))
+  a.send({
+    id: form.id,
+    result: { action: 'accept', content: { question_0: '', question_0_custom: 'other answer' } }
+  })
+  await a.wait(() => f.requests('RespondToInteraction').length === 1)
+  const reply = f.requests('RespondToInteraction')[0].params.interactionResponse
+  assert.deepEqual(reply.askQuestionInteractionResponse.result.success.answers, [
+    { questionId: 'single', selectedOptionIds: [], freeformText: 'other answer' }
+  ])
+})
