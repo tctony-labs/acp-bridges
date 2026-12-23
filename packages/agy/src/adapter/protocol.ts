@@ -4,7 +4,9 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { RpcError, type Wire } from '../shared-server/connect'
 import { SharedServer } from '../shared-server/discovery'
 import { buildModelCatalog, presetToMode } from './config'
-import { Session } from './sessions'
+import { Commands } from './commands'
+import { createStepTracker } from './steps'
+import { Session, rename } from './sessions'
 import { uriToPath } from './tools'
 
 export class Adapter {
@@ -12,6 +14,7 @@ export class Adapter {
   private sessions = new Map<string, Session>()
   private loading = new Set<string>()
   private summaries?: Promise<Map<string, Wire>>
+  private v2 = false
   private forms = false
   private catalog = buildModelCatalog({}, {})
   private mode = 'accept-edits'
@@ -34,21 +37,25 @@ export class Adapter {
     ])
     this.catalog = buildModelCatalog(models, this.server.settings)
     this.mode = presetToMode(permissions.globalPreset)
-    this.forms = Boolean(params.clientCapabilities?.elicitation?.form)
+    this.v2 = params.protocolVersion === 2
+    const capabilities = this.v2 ? params.capabilities : params.clientCapabilities
+    this.forms = Boolean(capabilities?.elicitation?.form)
     this.initialized = true
-    return {
-      result: {
-        protocolVersion: 1,
-        _meta: { steering: { supported: true } },
-        agentInfo: { name: 'agy-shared-server', version: endpoint.version || '1.6.1' },
-        agentCapabilities: {
-          loadSession: true,
-          promptCapabilities: { image: true, embeddedContext: true },
-          sessionCapabilities: { list: {}, resume: {}, fork: {}, title: {} }
-        },
-        authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
-      }
-    }
+    const info = { name: 'agy-shared-server', version: endpoint.version || '1.6.1' }
+    const _meta = { steering: { supported: true }, sessionRead: { supported: true } }
+    const session = { fork: {}, title: {}, options: {} }
+    return { result: this.v2 ? {
+      protocolVersion: 2, info, _meta,
+      capabilities: { session: { ...session, prompt: { image: {}, embeddedContext: {} } } }
+    } : {
+      protocolVersion: 1, agentInfo: info, _meta,
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: true, embeddedContext: true },
+        sessionCapabilities: { ...session, list: {}, resume: {}, close: {} }
+      },
+      authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
+    } }
   }
 
   private subscribeSummaries() {
@@ -116,6 +123,10 @@ export class Adapter {
   }
 
   private async setup(method: string, params: Wire) {
+    if (this.v2 && params.replayFrom != null &&
+        (method !== 'session/resume' || params.replayFrom.type !== 'start')) {
+      return failure(-32602, 'Unsupported replay cursor')
+    }
     let id = params.sessionId
     const create = method === 'session/new'
     const fork = method === 'session/fork'
@@ -158,25 +169,31 @@ export class Adapter {
       this.catalog,
       this.mode,
       this.forms,
-      uris
+      uris,
+      this.v2
     )
     try {
-      const mode = create ? 'new' : method === 'session/load' ? 'load' : 'resume'
-      await session.open(mode)
+      const replay = method === 'session/load' || (this.v2 && params.replayFrom != null)
+      await session.open(create ? 'new' : replay ? 'load' : 'resume')
     } catch (error) {
       session.close()
       throw error
     }
     this.sessions.get(id)?.close()
     this.sessions.set(id, session)
-    const configOptions = session.options
-    return { result: create || fork ? { sessionId: id, configOptions } : { configOptions } }
+    return { result: {
+      ...(create || fork ? { sessionId: id } : {}),
+      configOptions: session.options,
+      ...(this.v2 && { availableCommands: session.availableCommands })
+    } }
   }
 
   async call(method: string, params: Wire): Promise<Response> {
     try {
       if (method === 'initialize') return await this.initialize(params)
       if (!this.initialized) return failure(-32000, 'Initialize first')
+      if (this.v2 && ['authenticate', 'session/load', 'session/set_mode', 'session/set_model']
+        .includes(method)) return failure(-32601, 'Unsupported method: ' + method)
       if (method === 'authenticate') {
         return params.methodId === 'oauth-personal'
           ? { result: {} }
@@ -184,6 +201,17 @@ export class Adapter {
       }
 
       const id = params.sessionId
+      if (method === 'session/options') {
+        if (id !== undefined || (params.cwd != null &&
+            (typeof params.cwd !== 'string' || !isAbsolute(params.cwd)))) {
+          return failure(-32602, 'Invalid request')
+        }
+        const selection = { ...this.catalog.resolveInitialSelection(), mode: this.mode }
+        return { result: {
+          configOptions: this.catalog.buildConfigOptions(selection, this.v2),
+          ...(this.v2 && { availableCommands: new Commands().v2Commands })
+        } }
+      }
       if (method === 'session/list' || method === 'session/new') {
         if (id !== undefined) return failure(-32602, 'Invalid request')
         if (method === 'session/list') return await this.list(params.cwd)
@@ -202,15 +230,32 @@ export class Adapter {
           this.loading.delete(id)
         }
       }
-      if (!session) return failure(-32000, 'Session unavailable')
+      if (method === 'session/set_title') {
+        return await rename(this.server, id, params.title, session)
+      }
+      if (method === '_session/read') {
+        const { steps = [] } = await this.server.call('GetCascadeTrajectorySteps', {
+          cascadeId: id, stepOffset: 0, disableRehydration: false
+        })
+        const tracker = createStepTracker(this.v2)
+        const updates = steps.flatMap((step: Wire, index: number) =>
+          tracker.diffStep(index, step, false, false).updates)
+        return { result: { sessionId: id, updates } }
+      }
+      if (!session) {
+        if (this.v2 && ['session/close', 'session/cancel'].includes(method)) return { result: {} }
+        return failure(this.v2 ? -32002 : -32000, 'Session unavailable')
+      }
       switch (method) {
         case 'session/prompt':
+          return await session.prompt(params.prompt, false, params.idempotencyKey)
         case '_session/steering':
-          return await session.prompt(params.prompt, method === '_session/steering')
+          return await session.prompt(params.prompt, true)
         case 'session/cancel':
           await session.cancel()
           return { result: {} }
         case 'session/close':
+          if (this.v2) await session.stopForeground()
           session.close()
           this.sessions.delete(id)
           return { result: {} }
@@ -218,17 +263,6 @@ export class Adapter {
         case 'session/set_mode':
         case 'session/set_model':
           return session.configure(method, params)
-        case 'session/set_title': {
-          const title = typeof params.title === 'string' && params.title.trim()
-          if (!title) return failure(-32602, 'Missing sessionId or title')
-          await this.server.call('UpdateConversationAnnotations', {
-            cascadeId: id,
-            annotations: { title },
-            mergeAnnotations: true
-          })
-          session.update({ sessionUpdate: 'session_info_update', title })
-          return { result: { title } }
-        }
         default:
           return failure(-32601, 'Unsupported method: ' + method)
       }

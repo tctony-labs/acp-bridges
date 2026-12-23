@@ -34,11 +34,21 @@ for (const version of [1, 2]) {
     assert.deepEqual(await a.request('no/such'), frames.find(f => f.id === 102))
     assert.deepEqual((await a.request('auth/status')).result, result(103))
     const setup = await a.request('session/new', { cwd: a.home, mcpServers: [] })
-    assert.deepEqual(setup.result, result(104))
+    // Keep the recorded 2.13.0 transcript intact. Our menu also aliases /status.
+    const withUsage = original => {
+      const expected = structuredClone(original)
+      const commands = expected.availableCommands
+      if (commands) {
+        const index = commands.findIndex(c => c.name === 'status')
+        commands.splice(index + 1, 0, { ...commands[index], name: 'usage' })
+      }
+      return expected
+    }
+    assert.deepEqual(setup.result, withUsage(result(104)))
     if (version === 1) {
       const commands = await a.wait(() => updates(a).find(u => u.availableCommands))
       const expected = frames.find(f => f.params?.update?.availableCommands)
-      assert.deepEqual(commands, expected.params.update)
+      assert.deepEqual(commands, withUsage(expected.params.update))
     }
     const list = await a.request('session/list', { cwd: a.home })
     const normalized = JSON.parse(JSON.stringify(list.result).replaceAll(a.home, '/work'))

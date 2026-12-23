@@ -42,7 +42,7 @@ function newImages(input: Wire, emitted: Set<string>) {
   return images
 }
 
-export function createStepTracker() {
+export function createStepTracker(v2 = false) {
   const states = new Map<number, ReturnType<typeof newState>>()
   let lastUsageKey = ''
 
@@ -113,6 +113,10 @@ export function createStepTracker() {
           updates.push({ sessionUpdate: 'user_message_chunk', content })
         }
       }
+      if (v2) {
+        const id = step.userInput?.clientMessageId || 'user-' + index
+        for (const update of updates) update.messageId = id
+      }
       return { updates, interactionNeeded, interactionResolved }
     }
 
@@ -125,6 +129,7 @@ export function createStepTracker() {
         if (!seedOnly) {
           updates.push({
             sessionUpdate: 'agent_thought_chunk',
+            ...(v2 && { messageId: 'thought-' + index }),
             content: { type: 'text', text: thinkDelta }
           })
         }
@@ -141,7 +146,7 @@ export function createStepTracker() {
         if (!seedOnly) {
           updates.push({
             sessionUpdate: 'agent_message_chunk',
-            messageId: pr.messageId || 'step-' + index,
+            messageId: v2 ? 'step-' + index : pr.messageId || 'step-' + index,
             content: { type: 'text', text: respDelta }
           })
         }
@@ -196,7 +201,7 @@ export function createStepTracker() {
       st.toolSig = sig
       if (!seedOnly) {
         const payload: Wire = {
-          sessionUpdate: 'tool_call',
+          sessionUpdate: v2 ? 'tool_call_update' : 'tool_call',
           toolCallId: tool.toolCallId,
           title: tool.title,
           kind: tool.kind,

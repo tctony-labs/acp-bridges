@@ -491,6 +491,20 @@ function createFakeSharedServer(home, opts = {}) {
           return json(200, defaultModels())
         case 'GetPermissionSettings':
           return json(200, { globalPreset: permissionPreset })
+        case 'RefreshMcpServers':
+          if (opts.failMcp) return json(500, { code: 'internal', message: 'private detail' })
+          opts.refreshed = true
+          return json(200, {})
+        case 'GetMcpServerStates':
+          if (opts.refreshed && opts.mcpLoading) {
+            opts.mcpLoading = false
+            return json(200, { isLoading: true })
+          }
+          return json(200, { states: [{
+            spec: { serverName: 'demo', env: { TEST: 'private detail' } },
+            status: opts.refreshed ? 'MCP_SERVER_STATUS_READY' : 'MCP_SERVER_STATUS_ERROR',
+            error: 'private detail'
+          }] })
         case 'GetSlashCommands': {
           if (opts.failCommands) return json(500, { code: 'internal', message: 'unavailable' })
           const commands = (opts.skills ?? ['triage']).map(name => ({
@@ -584,7 +598,7 @@ function createFakeSharedServer(home, opts = {}) {
         case 'SendUserCascadeMessage': {
           const conv = conversations.get(body.cascadeId)
           if (!conv) return json(404, { code: 'not_found', message: 'Conversation not found' })
-          handlePrompt(conv, body)
+          if (!opts.holdInsertion) handlePrompt(conv, body)
           return json(200, {})
         }
         case 'CancelCascadeInvocation': {

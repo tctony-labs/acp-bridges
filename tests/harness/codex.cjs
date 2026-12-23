@@ -80,7 +80,7 @@ async function fixture(t, { original, env, args = [], bin } = {}) {
   let stderr = ''
   child.stderr.on('data', data => { stderr += data })
   let stdout = ''
-  if (args[0] === 'usage') {
+  if (['usage', 'status'].includes(args[0])) {
     child.stdout.setEncoding('utf8').on('data', data => { stdout += data })
   } else {
     const lines = readline.createInterface({ input: child.stdout })

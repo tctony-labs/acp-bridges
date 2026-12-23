@@ -4,6 +4,8 @@
 
 ## 适配优先级
 
+下表记录当前支持情况。Codex 和 Antigravity 剩余的差异及共同缺口均无需补齐，现有功能保留。所有适配器都应让会话内的 `/usage` 与 `/status` 等效，独立命令 `usage` 与 `status` 也应等效。
+
 优先级按 Agent Shell 中的日常使用习惯划分。新增适配器时先跑通 P0，再按实际需求选择 P1。P2 保留已有实现，不要求各适配器补齐。
 
 | 优先级 | 取舍 | 典型场景 |
@@ -35,7 +37,7 @@
 
 | 优先级 | 目标行为 | Codex | Antigravity | 验收条件 |
 | --- | --- | --- | --- | --- |
-| P0 | 协商 ACP 版本 | v1、v2 | v1 | 分别请求 v1 和 v2，检查返回版本、能力声明与后续消息格式一致 |
+| P0 | 协商 ACP 版本 | v1、v2 | v1、v2 | 分别请求 v1 和 v2，检查返回版本、能力声明与后续消息格式一致 |
 | P0 | 复用或启动共享服务 | app-server | Shared Server | 已运行时复用，冷启动遵守服务设置，失败时向客户端报告原因 |
 | P0 | 复用登录并按需认证 | API Key、ChatGPT、设备码 | 复用已有 Google 登录 | 有效登录不弹窗，认证失败不泄露凭据 |
 | P2 | 查询账号状态与退出登录 | ACP 状态查询、变更通知和退出 | 未实现，**不处理** | 登录和退出后客户端状态同步，关闭会话不退出账号 |
@@ -49,19 +51,19 @@ Codex 0.179.0 的 app-server 重启行为已用真实服务和本地模拟模型
 | 优先级 | 目标行为 | Codex | Antigravity | 验收条件 |
 | --- | --- | --- | --- | --- |
 | P0 | 新建会话，按工作目录列出 | 支持分页 | 合并多批摘要 | 在两个目录各创建会话，按目录查询不串入其他会话，跨页或分批结果不遗漏 |
-| P0 | 加载历史或继续会话 | v1 `load`，v2 可指定 `replayFrom` | 支持 | `session/load` 回放已有对话，`session/resume` 默认只接续新事件 |
-| P1 | 重命名，包括尚未打开的会话 | 支持 | 限已打开会话 | 从列表改名，不启动回合，刷新后显示新标题 |
+| P0 | 加载历史或继续会话 | v1 `load`，v2 可指定 `replayFrom` | v1 `load`，v2 `resume` 可指定 `replayFrom: {type: "start"}` | `session/load` 回放已有对话，`session/resume` 默认只接续新事件 |
+| P1 | 重命名，包括尚未打开的会话 | 支持 | 支持 | 从列表改名，不启动回合，刷新后显示新标题 |
 | P1 | 为未命名会话生成或显示标题 | 首条文本触发生成，列表可回退到预览 | 使用服务标题或摘要 | 优先显示显式标题，延迟完成的自动命名不覆盖手动改名 |
-| P1 | 关闭会话 `session/close` | 支持并声明 | 已处理，未声明 | 能力声明与实际调用一致，关闭后可按原 ID 恢复 |
+| P1 | 关闭会话 `session/close` | 支持并声明 | v1 声明并解除订阅，v2 显式关闭会取消前台任务 | 能力声明与实际调用一致，关闭后可按原 ID 恢复 |
 | P2 | 从已有会话分叉 `session/fork` | 支持 | 支持 | 新 ID 可读原历史，分叉后的操作不改变原会话 |
 | P2 | 归档、取消归档 | `session/delete` 映射为归档，另有归档和恢复扩展 | 未实现，**不处理** | 默认列表隐藏已归档会话，取消归档后原 ID 和历史仍可用 |
-| P1 | 只读获取会话 `_session/read` | 支持 | 未实现 | 无需切换当前会话即可读取历史，不新增订阅或启动回合 |
+| P1 | 只读获取会话 `_session/read` | 返回 `thread` | 返回 `sessionId` 和 ACP 历史 `updates` | 无需切换当前会话即可读取历史，不新增订阅或启动回合 |
 
 ## 模型与会话配置
 
 | 优先级 | 目标行为 | Codex | Antigravity | 验收条件 |
 | --- | --- | --- | --- | --- |
-| P1 | 预览配置 `session/options` | 支持 | 未实现 | 无需创建会话即可查看选项，预览不改变已有选择 |
+| P1 | 预览配置 `session/options` | 支持 | 支持 | 无需创建会话即可查看选项，预览不改变已有选择 |
 | P1 | 继续使用会话原有模型 | 取 app-server 恢复结果 | 从历史用户消息恢复模型和推理强度，模型不可用时回退到默认值 | 设置非默认模型并发送一轮，重开后无显式覆盖时沿用原选择 |
 | P0 | 运行时切换模型和推理强度 | `model`、`reasoning_effort` | `model`、`thought_level` | `session/set_config_option` 成功后更新选项和下一轮请求，非法选择不改变原值 |
 | P1 | 切换模型时继承兼容参数 | 保留兼容推理强度，否则使用新模型默认值 | 保留兼容推理强度 | 分别切换到兼容和不兼容模型，检查保留值与回退值 |
@@ -86,7 +88,7 @@ Codex 0.179.0 的 app-server 重启行为已用真实服务和本地模拟模型
 | P0 | 运行中追加文字 `_session/steering` | 支持 | 下一次模型调用 | 本端和其他客户端发起的回合均可追加，原请求保持打开，不代答审批或问题 |
 | P0 | 运行中追加图片 | 支持 `image` 和图片 `resource.blob` | 支持 `image` 和图片 `resource.blob`，下一次模型调用 | 检查图片进入追加请求，原回合不被取消 |
 | P0 | 区分追加投递结果 | 按 `turn/steer` 响应确认，本端取消期间等原回合结束后通知 Agent Shell 普通发送 | 按发送请求响应确认，取消期间等原回合结束后通知 Agent Shell 普通发送 | 区分已注入、需普通发送和失败，已接收的消息不重复提交 |
-| P1 | 重试同一条消息 | v2 支持 `idempotencyKey` | 未实现 | 区分相同请求的重试与用户主动重复发送，前者只执行一次 |
+| P1 | 重试同一条消息 | v2 支持 `idempotencyKey` | v2 支持，重连后依据历史中的 `clientMessageId` 去重 | 区分相同请求的重试与用户主动重复发送，前者只执行一次 |
 | P0 | 主动取消 `session/cancel` | 支持 | 取消失败后按实际结果结束回合 | 本端或其他客户端发起的回合均能取消，重复取消不影响下一轮 |
 | P0 | 客户端断开时保留任务 | 支持 | 支持 | 关闭客户端或 stdin 不发送取消请求，另一个在线客户端可以继续跟踪 |
 
@@ -94,7 +96,7 @@ Codex 0.179.0 的 app-server 重启行为已用真实服务和本地模拟模型
 
 | 优先级 | 目标行为 | Codex | Antigravity | 验收条件 |
 | --- | --- | --- | --- | --- |
-| P0 | 跟随其他客户端的回合 | v1 用 `session/push`，v2 直接更新 | `session/push` | 第二个客户端先看到提问，再看到回复和结束事件，客户端忙碌时不合并相邻回合 |
+| P0 | 跟随其他客户端的回合 | v1 用 `session/push`，v2 直接更新 | v1 用 `session/push`，v2 直接更新 | 第二个客户端先看到提问，再看到回复和结束事件，客户端忙碌时不合并相邻回合 |
 | P0 | 避免本端消息重复显示 | 支持 | 支持 | 过滤本端回显，保留其他客户端发送的同文消息 |
 | P0 | 流式显示回复和思考 | 支持 | 支持 | 逐段展示服务返回的内容，完成事件不重复已显示文本 |
 | P0 | 同步和回放用户图片 | data URL 和服务可读取的附件，路径与网址保留为链接 | 支持 `userInput.media.inlineData` 和 `images.base64Data`，双客户端模拟服务验证 | 从另一端发图，在当前客户端实时查看并重载，两个阶段都能看到图片 |
@@ -153,13 +155,15 @@ Codex 0.179.0 的 app-server 重启行为已用真实服务和本地模拟模型
 | 优先级 | 目标行为 | Codex | Antigravity | 验收条件 |
 | --- | --- | --- | --- | --- |
 | P1 | 显示上下文窗口占用 | `usage_update` | `usage_update` | `used` 是当前占用，`size` 是窗口上限，不能用会话累计量代替 |
-| P1 | 汇总单回合 Token 用量 | 按回合计算 `usage` | 未实现 | 连续两轮分别核对输入、输出、缓存和思考用量，不重复累计上一轮 |
-| P1 | 在会话内查询状态 | `/status` 显示模型、模式、目录、账号和用量 | `/usage` 显示可用的上下文数据和额度 | 查询不启动模型回合，缺少数据时不把未知值显示成零 |
-| P1 | 查看账号剩余额度 | `/status` 按窗口显示剩余百分比 | `/usage` 按窗口显示剩余百分比 | 分别核对多个限额窗口，已使用 25% 时显示剩余 75% |
-| P1 | 查看额度重置时间 | `/status` 和 `codex-acp usage` 按窗口显示本地时间和时区（服务提供时） | 服务提供时显示本地时间 | 每个重置时间对应正确的限额窗口，标明时区 |
-| P1 | 不打开会话查询额度 | `codex-acp usage` | `agy-acp usage` | 无需 ACP 握手或等待 stdin 关闭，失败退出码非零且 stdout 为空 |
+| P1 | 汇总单回合 Token 用量 | 按回合计算 `usage` | 按回合汇总服务提供的 `modelUsage` | 连续两轮分别核对输入、输出、缓存和思考用量，不重复累计上一轮 |
+| P1 | 在会话内查询状态 | `/status`、`/usage` 显示模型、模式、目录、账号和用量 | `/status`、`/usage` 显示模型、推理强度、模式、目录、会话 ID、可用的上下文数据和额度 | 两条命令结果相同，均不启动模型回合，缺少数据时不把未知值显示成零 |
+| P1 | 查看账号剩余额度 | 按窗口显示剩余百分比 | 按窗口显示剩余百分比 | 分别核对多个限额窗口，已使用 25% 时显示剩余 75% |
+| P1 | 查看额度重置时间 | 服务提供时显示本地时间和时区 | 服务提供时显示本地时间和时区 | 每个重置时间对应正确的限额窗口，标明时区 |
+| P1 | 不打开会话查询额度 | `codex-acp usage` 或 `codex-acp status` | `agy-acp usage` 或 `agy-acp status` | 无需 ACP 握手或等待 stdin 关闭，失败退出码非零且 stdout 为空 |
 
 Codex 的 `/status` 查询当前会话使用的服务，`codex-acp usage` 查询默认服务。独立命令已在本机登录的账号上验证，多个额度窗口、缺失重置时间和查询失败已用模拟服务验证。
+
+Antigravity 在 v1 本端提示请求的响应、v2 前台任务结束时的 `state_update` 中报告 `usage`。同一模型调用只统计一次，思考 Token 已计入输出。服务没有提供计数时省略 `usage`。在执行中接入时，按最近一条用户消息之后的记录统计。
 
 Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占用和上限取自同一次更新。CLI 1.6.1 提供给自定义状态栏的窗口大小是模型标称上限，百分比按有效窗口和最近一次模型调用开始时的估算值计算。两端显示的数值可能不同。
 
@@ -169,18 +173,18 @@ Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占�
 
 | 优先级 | 目标行为 | Codex | Antigravity | 验收条件 |
 | --- | --- | --- | --- | --- |
-| P1 | 提供命令补全 | 内置命令和技能 | `/usage`、`/skills`、服务提供的 `/compact` 和技能 | 打开会话即可获得可用命令，技能发现失败不影响内置命令 |
+| P1 | 提供命令补全 | 内置命令和技能 | `/usage`、`/status`、`/rename`、`/mcp`、`/skills`、服务提供的 `/compact` 和技能 | 打开会话即可获得可用命令，技能发现失败不影响内置命令 |
 | P1 | 列出和刷新技能 | `/skills` 和变更通知 | `/skills` 重新查询当前工作区并更新补全 | 增删技能后无需重开会话即可更新补全 |
 | P1 | 在提示词中指定技能 | `/$技能名` 附带技能路径 | 消息开头的 `/$技能名` 使用服务提供的技能路径和调用说明 | 能区分已知技能、普通文本和相似路径，保留用户指令 |
 | P2 | 切换计划模式 `/plan` | 支持 | 可通过配置切换，**不处理** `/plan` 命令 | 连续执行两次恢复原模式，客户端选项与后续请求同步 |
-| P2 | 重命名 `/rename` | 支持 | 可用 `session/set_title`，**不处理** `/rename` 命令 | 更新共享标题，不创建回合，缺少标题时不改名 |
-| P2 | 查看和重连 MCP 服务 | `/mcp`、`/mcp reconnect` | 未实现，**不处理** | 查看只读取状态，明确请求重连后才重新加载并返回最新状态 |
+| P2 | 重命名 `/rename` | 支持 | 支持 | 更新共享标题，不创建回合，缺少标题时不改名 |
+| P2 | 查看和重连 MCP 服务 | `/mcp`、`/mcp reconnect` | `/mcp` 只读，`/mcp reconnect` 刷新共享服务并查询状态 | 查看只读取状态，明确请求重连后才重新加载并返回最新状态 |
 | P1 | 压缩上下文 `/compact` | 支持 | 使用共享服务的压缩命令，按检查点状态确认结果 | 调用共享服务的压缩操作，能跟踪完成、失败和取消 |
 | P2 | 发起代码审查 | `/review`、`/review-branch`、`/review-commit` | 未实现，**不处理** | 分别核对工作区、分支和提交目标，参数不完整时不启动审查 |
 | P2 | 管理持续目标 `/goal` | 支持 | 未实现，**不处理** | 设置、暂停、恢复和清除均更新对应会话的目标 |
 | P2 | 退出账号 `/logout` | 支持 | 未实现，**不处理** | 实际退出共享账号后更新认证状态，不把命令当作提示词发送 |
 
-本机 Antigravity 1.6.1 共享服务已通过 ACP 只读恢复会话，核对了模型、推理强度、上下文用量和可用命令。切换模型后重开、刷新和调用技能、压缩完成、失败与取消均用模拟服务验证。
+本机 Antigravity Shared Server 1.6.1 已通过 ACP v2 验证配置预览、列表、只读历史、从头回放、上下文用量、命令补全、`/mcp` 和 `/usage`、`/status` 的一致性。消息插入、去重、分回合统计、改名、MCP 刷新、切换模型后重开、技能及压缩行为使用模拟服务验证。
 
 ## 共同缺口
 
@@ -203,5 +207,5 @@ Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占�
 | 验证范围 | 可参考的测试 |
 | --- | --- |
 | Codex | [协议与共享会话](tests/codex.test.cjs) · [断线恢复和模型切换](tests/codex-reconnect.test.cjs) · [图片和内嵌资源（模拟服务）](tests/codex-images.test.cjs) · [命令](tests/codex-commands.test.cjs) · [事件与用量](tests/codex-events.test.cjs) · [额度与重置时间](tests/codex-usage.test.cjs) · [标题](tests/codex-title.test.cjs) · [联网审批](tests/codex-approvals.test.cjs) |
-| Antigravity | [会话与配置](tests/agy.test.cjs) · [模型恢复、技能和压缩](tests/agy-commands.test.cjs) · [跨端交互](tests/shared.test.cjs) · [取消、追加消息和断线问答（模拟服务）](tests/agy-recovery.test.cjs) · [独立额度查询](tests/agy-usage.test.cjs) · [图片](tests/agy-input.test.cjs) · [联网审批](tests/agy-interactions.test.cjs) |
+| Antigravity | [会话与配置](tests/agy.test.cjs) · [只读查询与改名](tests/agy-session.test.cjs) · [v2 状态、回放与重试](tests/agy-v2.test.cjs) · [模型恢复、技能、压缩和 MCP](tests/agy-commands.test.cjs) · [跨端交互](tests/shared.test.cjs) · [取消、追加消息和断线问答（模拟服务）](tests/agy-recovery.test.cjs) · [回合统计和额度](tests/agy-usage.test.cjs) · [图片](tests/agy-input.test.cjs) · [联网审批](tests/agy-interactions.test.cjs) |
 | 独立安装 | [Codex](tests/codex-pack.test.cjs) · [Antigravity](tests/pack.test.cjs) |

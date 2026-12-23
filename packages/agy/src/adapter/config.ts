@@ -144,7 +144,7 @@ export function buildModelCatalog(modelsResponse: Wire, settings: Wire) {
     return null
   }
 
-  function buildConfigOptions(selection: Selection) {
+  function buildConfigOptions(selection: Selection, v2 = false) {
     const options = []
     if (modelOptions.length) {
       options.push({
@@ -186,7 +186,7 @@ export function buildModelCatalog(modelsResponse: Wire, settings: Wire) {
         { value: 'plan', name: 'Plan' }
       ]
     })
-    return options
+    return v2 ? options.map(({ id, ...rest }) => ({ configId: id, ...rest })) : options
   }
 
   return { resolveInitialSelection, resolveVariant, buildConfigOptions, grouped }

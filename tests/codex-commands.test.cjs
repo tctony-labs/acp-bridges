@@ -37,6 +37,7 @@ for (const version of [1, 2]) {
       } else {
         assert.equal(menus(a).length, 0)
       }
+      for (const name of ['usage', 'status']) assert.ok(commands.some(c => c.name === name))
       const kind = version === 2 ? { type: 'command' } : {}
       assert.deepEqual(commands.filter(c => c.name.startsWith('$')), [
         { name: '$triage', description: 'Investigate', input: null, ...kind },
@@ -72,7 +73,7 @@ test('skill discovery errors keep builtins available and the session usable', as
   const setup = await a.request('session/new', { cwd: a.home })
   assert.equal(setup.result.sessionId, sessionId)
   const menu = await a.wait(() => menus(a)[0])
-  assert.equal(menu.params.update.availableCommands.length, 11)
+  assert.equal(menu.params.update.availableCommands.length, 12)
   assert.equal((await a.request('session/prompt', prompt('/skills'))).error.code, -32000)
   assert.match(a.stderr(), /skills\/list/)
   assert.doesNotMatch(a.stderr(), /private-value/)
@@ -117,6 +118,8 @@ test('status, skills, mcp, rename, goals and logout use shared server requests',
     primary: { usedPercent: 25, windowDurationMins: 300 }
   } }
   const status = await run(a, '/status')
+  assert.equal(await run(a, '/usage'), status)
+  assert.equal(calls(a, 'turn/start').length, 0)
   for (const value of ['gpt-5', a.home, '500', '100', '1000', '75%']) {
     assert.ok(status.includes(value), status)
   }

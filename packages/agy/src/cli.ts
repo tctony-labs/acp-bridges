@@ -29,10 +29,10 @@ async function usage() {
 }
 
 const args = process.argv.slice(2)
-if (args.length === 1 && args[0] === 'usage') {
+if (args.length === 1 && ['usage', 'status'].includes(args[0])) {
   await usage()
 } else if (args.length) {
-  console.error('Usage: agy-acp [usage]')
+  console.error('Usage: agy-acp [usage | status]')
   process.exitCode = 1
 } else {
   const { input, send } = stdio()

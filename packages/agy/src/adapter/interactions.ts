@@ -69,7 +69,9 @@ function questionSchema(questions: Question[]) {
   return { type: 'object', properties }
 }
 
-export function buildInteractionRequest(sessionId: string, step: Wire, index: number) {
+export function buildInteractionRequest(
+  sessionId: string, step: Wire, index: number, v2 = false
+) {
   const req = step?.requestedInteraction
   const kindKey = interactionKey(req)
   if (!kindKey) return null
@@ -140,7 +142,10 @@ export function buildInteractionRequest(sessionId: string, step: Wire, index: nu
   else if (tool.rawInput) toolCall.rawInput = tool.rawInput
   if (tool.locations) toolCall.locations = tool.locations
 
-  return { method: 'session/request_permission', params: { sessionId, toolCall, options } }
+  const params: Wire = v2
+    ? { sessionId, title, subject: { type: 'tool_call', toolCall }, options }
+    : { sessionId, toolCall, options }
+  return { method: 'session/request_permission', params }
 }
 
 function questionAnswers(questions: Question[], content: Wire) {

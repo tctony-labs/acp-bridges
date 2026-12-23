@@ -1,30 +1,51 @@
-import { randomUUID } from 'node:crypto'
+import { hash, randomUUID } from 'node:crypto'
 import { setImmediate as yieldToClient, setTimeout as delay } from 'node:timers/promises'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import type { Wire } from '../shared-server/connect'
 import type { SharedServer } from '../shared-server/discovery'
-import { Commands } from './commands'
+import { Commands, mcpStatus } from './commands'
 import { buildModelCatalog } from './config'
 import { createStepTracker } from './steps'
 import { buildInteractionReply, buildInteractionRequest } from './interactions'
 import { promptBlocksToMessage } from './turns'
-import { readQuota } from './usage'
+import { uriToPath } from './tools'
+import { readQuota, TurnUsage } from './usage'
 
 type Interaction = { index: number; step: Wire; key: string; kind: string }
 type Prompt = {
   finish: (result: Response) => void
   compact?: { from: number; status: 'pending' | 'done' | 'failed' }
+  usage: TurnUsage
   started: boolean
   cancelled: boolean
 }
 type Cancellation = { confirmed?: boolean; followUp?: Prompt['finish'] }
 
+export async function rename(
+  server: SharedServer, cascadeId: string, value: unknown, session?: Session
+) {
+  const title = typeof value === 'string' && value.trim()
+  if (!title) return failure(-32602, 'Missing title')
+  await server.call('UpdateConversationAnnotations', {
+    cascadeId, annotations: { title }, mergeAnnotations: true
+  })
+  session?.update({ sessionUpdate: 'session_info_update', title })
+  return { result: { title } }
+}
+
 export class Session {
   private lifetime = new AbortController()
   private push: Push
   private pending = new Map<string, number>()
-  private tracker = createStepTracker()
+  private tracker
+  private keyed = new Map<string, Promise<Response>>()
+  private insertions = new Map<string, Prompt['finish']>()
+  private foreground?: TurnUsage
+  private state = 'idle'
+  private onIdle?: () => void
+  private turnFailed = false
+  private v2Compact?: Prompt['compact']
   private trajectory = ''
   private length = 0
   private running = false
@@ -42,18 +63,20 @@ export class Session {
     private catalog: ReturnType<typeof buildModelCatalog>,
     mode: string,
     private forms: boolean,
-    private workspaceUris: string[]
+    private workspaceUris: string[],
+    private v2: boolean
   ) {
+    this.tracker = createStepTracker(v2)
     this.push = new Push(client, id)
     this.selection = { ...catalog.resolveInitialSelection(), mode }
   }
 
   get options() {
-    return this.catalog.buildConfigOptions(this.selection)
+    return this.catalog.buildConfigOptions(this.selection, this.v2)
   }
 
   get busy() {
-    return !!this.local
+    return !!this.local || this.insertions.size > 0
   }
 
   update(update: object) {
@@ -134,10 +157,14 @@ export class Session {
     }
   }
 
+  get availableCommands() {
+    return this.v2 ? this.commands.v2Commands : this.commands.available
+  }
+
   private publishCommands() {
     this.update({
       sessionUpdate: 'available_commands_update',
-      availableCommands: this.commands.available
+      availableCommands: this.availableCommands
     })
   }
 
@@ -163,16 +190,53 @@ export class Session {
       clearTimeout(timer)
       await this.refreshCommands()
       for (const update of updates) this.update(update)
+      if (this.v2 && mode === 'load') this.update({ sessionUpdate: 'replay_complete' })
+      if (snapshot.usage) this.update(snapshot.usage)
+      if (this.v2 && mode !== 'new') this.reportState(interactions.length > 0, true)
       // History precedes the setup reply. Live requests only follow the reply.
       setImmediate(() => {
         if (this.lifetime.signal.aborted) return
-        this.publishCommands()
+        if (!this.v2) this.publishCommands()
         for (const interaction of interactions) this.ask(interaction)
-        if (this.running) this.push.append([], true)
+        if (!this.v2 && this.running) this.push.append([], true)
         void this.watch(stream)
       })
     } finally {
       clearTimeout(timer)
+    }
+  }
+
+  // v2 separates insertion from foreground completion, including work from other clients.
+  private reportState(blocked: boolean, force = false) {
+    const state = this.running ? blocked ? 'requires_action' : 'running' : 'idle'
+    if (!force && state === this.state) return
+    this.state = state
+    const update: Wire = { sessionUpdate: 'state_update', state, background: [] }
+    if (!this.running && this.foreground) {
+      update.stopReason = this.cancellation?.confirmed ? 'cancelled' : 'end_turn'
+      if (!this.cancellation?.confirmed) {
+        if (this.turnFailed || this.v2Compact?.status === 'failed') {
+          update.stopReason = 'error'
+          const message = this.v2Compact ? 'Compaction failed' : 'Shared server turn failed'
+          update.error = { code: -32603, message }
+        } else if (this.v2Compact) {
+          const text = this.v2Compact.status === 'done'
+            ? 'Context compacted.'
+            : 'No compaction confirmed.'
+          this.update({ sessionUpdate: 'agent_message_chunk', messageId: randomUUID(),
+            content: { type: 'text', text } })
+        }
+      }
+      this.v2Compact = undefined
+      update.usage = this.foreground.result()
+      this.foreground = undefined
+      this.turnFailed = false
+    }
+    this.update(update)
+    if (!this.running) {
+      if (this.cancellation?.confirmed) this.dropInsertions()
+      this.finishCancellation()
+      this.onIdle?.()
     }
   }
 
@@ -185,10 +249,19 @@ export class Session {
         for await (const message of stream) {
           if (!message.update) continue
           const wasRunning = this.running
-          const { updates, interactions } = await this.apply(message.update, snapshot, false)
+          const { updates, interactions, usage } = await this.apply(message.update, snapshot, false)
+          if (usage) updates.push(usage)
           if (signal.aborted) return
           snapshot = false
           backoff = 200
+          if (this.v2) {
+            const blocked = !!(interactions.length || this.pending.size)
+            if (this.running) this.reportState(blocked)
+            for (const update of updates) this.update(update)
+            for (const interaction of interactions) this.ask(interaction)
+            if (!this.running) this.reportState(false)
+            continue
+          }
           // Agent Shell suppresses user chunks during session/prompt. Remote Control
           // can insert a new user step before the server goes idle. Our own input
           // was already filtered by clientMessageId in apply().
@@ -220,6 +293,10 @@ export class Session {
         }
       } catch {
         if (signal.aborted) return
+        if (this.v2 && this.state !== 'unknown') {
+          this.state = 'unknown'
+          this.update({ sessionUpdate: 'state_update', state: 'unknown', background: [] })
+        }
         console.error('agy-acp: subscription lost, reconnecting in %d ms', backoff)
         await delay(backoff, undefined, { signal }).catch(() => {})
         backoff = Math.min(backoff * 2, 3000)
@@ -241,14 +318,14 @@ export class Session {
         : 'No compaction confirmed.'
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
     }
-    prompt.finish({ result: { stopReason } })
+    prompt.finish({ result: { stopReason, usage: prompt.usage.result() } })
   }
 
   private async apply(update: Wire, snapshot: boolean, seedOnly: boolean) {
     const trajectory = update.trajectoryId
     if (trajectory && this.trajectory && this.trajectory !== trajectory) {
       this.withdrawAll()
-      this.tracker = createStepTracker()
+      this.tracker = createStepTracker(this.v2)
       this.length = 0
     }
     if (trajectory) this.trajectory = trajectory
@@ -287,20 +364,43 @@ export class Session {
       full.steps.forEach((step: Wire, i: number) => entries.push({ step, index: offset + i }))
     }
 
+    if (this.v2 && this.running && !this.foreground) {
+      // Joining a running session brings older turns in the same snapshot.
+      const from = snapshot ? entries.findLast(entry => entry.step.userInput)?.index : this.length
+      this.foreground = new TurnUsage(from ?? total)
+    }
     const updates: Wire[] = []
     const interactions: Interaction[] = []
     const waiting = new Set<string>()
     for (const { step, index } of entries) {
+      this.local?.usage.record(index, step.metadata?.modelUsage)
       const messageId = step.userInput?.clientMessageId
       const own = this.own.has(messageId)
-      const compact = this.local?.compact
-      if (this.local && (own || index >= (compact?.from ?? this.length))) {
-        this.local.started = true
-        if (compact && step.type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
+      if (this.v2) {
+        this.foreground?.record(index, step.metadata?.modelUsage)
+        if (this.foreground && !snapshot && step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
+          this.turnFailed = true
+        }
+        // Recover deterministic client IDs from retained history, even without replay.
+        if (messageId && !this.keyed.has(messageId)) {
+          this.keyed.set(messageId, Promise.resolve({ result: { messageId } }))
+        }
+        const finish = this.insertions.get(messageId)
+        if (finish) {
+          this.insertions.delete(messageId)
+          finish({ result: { messageId } })
+        }
+      }
+      const compact = this.local?.compact ?? this.v2Compact
+      if (compact && index >= compact.from) {
+        if (step.type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
           if (step.status === 'CORTEX_STEP_STATUS_DONE') compact.status = 'done'
           if (step.status === 'CORTEX_STEP_STATUS_ERROR') compact.status = 'failed'
         }
-        if (compact && step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') compact.status = 'failed'
+        if (step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') compact.status = 'failed'
+      }
+      if (this.local && (own || index >= (compact?.from ?? this.length))) {
+        this.local.started = true
         if (
           ['CORTEX_STEP_STATUS_CANCELED', 'CORTEX_STEP_STATUS_INTERRUPTED'].includes(step.status)
         ) {
@@ -320,15 +420,12 @@ export class Session {
     }
     this.length = Math.max(this.length, total)
     const usage = this.tracker.diffUsage(update.contextWindowUsage)
-    if (usage) {
-      this.usage = usage
-      updates.push(usage)
-    }
-    return { updates, interactions, entries }
+    if (usage) this.usage = usage
+    return { updates, interactions, entries, usage }
   }
 
   private ask({ key, step, index, kind }: Interaction) {
-    const request = buildInteractionRequest(this.id, step, index)
+    const request = buildInteractionRequest(this.id, step, index, this.v2)
     const label = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(kind) ? kind : 'requestedInteraction'
     if (!request || (request.method === 'elicitation/create' && !this.forms)) {
       console.error('agy-acp: unsupported interaction (%s) at step %d', label, index)
@@ -377,9 +474,48 @@ export class Session {
     for (const key of this.pending.keys()) this.withdraw(key)
   }
 
-  async prompt(blocks: Wire[], steer = false): Promise<Response> {
-    if (!steer && (this.local || this.running)) return failure(-32000, 'Session busy')
+  private async status() {
+    const { model, thoughtLevel, mode } = this.selection
+    const details = [
+      'Model: ' + (model || 'unavailable') + (thoughtLevel ? ' (' + thoughtLevel + ')' : ''),
+      'Mode: ' + mode,
+      ...this.workspaceUris.map(uri => 'Directory: ' + uriToPath(uri)),
+      'Session: ' + this.id
+    ]
+    return details.join('  \n') + '\n\n' + await readQuota(this.server, this.usage)
+  }
+
+  async prompt(blocks: Wire[], steer: boolean, key?: unknown): Promise<Response> {
+    if (!this.v2 || key == null) return this.submit(blocks, steer, randomUUID())
+    if (typeof key !== 'string' || !key || [...key].length > 255) {
+      return failure(-32602, 'Invalid idempotencyKey')
+    }
+
+    // Keep the UUID shape used by Shared Server clients and never send the raw key.
+    const digest = hash('sha256', JSON.stringify([this.id, key]))
+    const id = [digest.slice(0, 8), digest.slice(8, 12), '8' + digest.slice(13, 16),
+      'a' + digest.slice(17, 20), digest.slice(20, 32)].join('-')
+    const existing = this.keyed.get(id)
+    if (existing) return existing
+    const pending = this.submit(blocks, steer, id)
+    this.keyed.set(id, pending)
+    try {
+      const response = await pending
+      if ('error' in response) this.keyed.delete(id)
+      return response
+    } catch (error) {
+      this.keyed.delete(id)
+      throw error
+    }
+  }
+
+  private async submit(blocks: Wire[], steer: boolean, clientMessageId: string): Promise<Response> {
+    if (!steer && !this.v2 && (this.local || this.running)) {
+      return failure(-32000, 'Session busy')
+    }
     if (!Array.isArray(blocks)) return failure(-32602, 'Empty prompt')
+    if (this.v2 && blocks.some(b => !['text', 'image', 'resource', 'resource_link']
+      .includes(b?.type))) return failure(-32602, 'Unsupported prompt content')
     const message = promptBlocksToMessage(blocks)
     if (message.error !== undefined) return failure(-32602, message.error)
     const { items, media, plainText } = message
@@ -393,38 +529,72 @@ export class Session {
       return { result: { outcome: 'promptRequired' } }
     }
     const command = !steer && blocks.every(b => b?.type === 'text') && plainText.trim()
-    if (command === '/usage' || command === '/skills') {
-      if (command === '/skills') {
+    const match = command && /^\/(usage|status|skills|rename|mcp)(?:\s+([\s\S]+))?$/.exec(command)
+    if (match) {
+      const [, name, arg] = match
+      let text: string
+      if (name === 'rename') {
+        const reply = await rename(this.server, this.id, arg, this)
+        if ('error' in reply) return reply
+        text = 'Session renamed to ' + reply.result.title
+      } else if (name === 'mcp') {
+        if (arg && arg !== 'reconnect') return failure(-32602, 'Usage: /mcp [reconnect]')
+        text = await mcpStatus(this.server, arg === 'reconnect')
+      } else if (arg) {
+        return failure(-32602, 'This command takes no arguments')
+      } else if (name === 'skills') {
         if (!(await this.refreshCommands())) return failure(-32000, 'Could not refresh skills')
         this.publishCommands()
+        text = this.commands.listSkills()
+      } else {
+        text = await this.status()
       }
-      const text = command === '/usage'
-        ? await readQuota(this.server, this.usage)
-        : this.commands.listSkills()
+      if (this.v2) {
+        this.update({ sessionUpdate: 'user_message_chunk', messageId: clientMessageId,
+          content: { type: 'text', text: plainText } })
+        this.update({ sessionUpdate: 'agent_message_chunk', messageId: randomUUID(),
+          content: { type: 'text', text } })
+        return { result: { messageId: clientMessageId } }
+      }
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
       return { result: { stopReason: 'end_turn' } }
     }
 
     const prepared = this.commands.prepare(items, blocks[0])
     if (prepared.error) return failure(-32000, prepared.error)
-    if (prepared.compact && (steer || media.length)) {
+    if (prepared.compact && (steer || media.length || this.running || this.busy)) {
       return failure(-32602, 'Send /compact as a separate text prompt')
     }
     const plannerConfig = this.plannerConfig()
-    const clientMessageId = randomUUID()
-    this.own.add(clientMessageId)
+    if (!this.v2) this.own.add(clientMessageId)
     const body: Wire = { cascadeId: this.id, items: prepared.items, clientMessageId }
     if (media.length) body.media = media
     if (Object.keys(plannerConfig).length) body.cascadeConfig = { plannerConfig }
-    if (steer) body.deliveryStrategy = 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+    if (steer || this.running || this.insertions.size) {
+      body.deliveryStrategy = 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+    }
     const sent = this.server.call('SendUserCascadeMessage', body, 30000)
     if (steer) {
       // Acknowledge delivery separately. The original prompt still owns the turn.
       await sent
       return { result: { outcome: 'injected' } }
     }
+    if (this.v2) {
+      // A successful send may mean queued. Only a user step proves insertion.
+      return new Promise<Response>((finish, reject) => {
+        if (prepared.compact) this.v2Compact = { from: this.length, status: 'pending' }
+        this.insertions.set(clientMessageId, finish)
+        void sent.catch(error => {
+          if (!this.insertions.delete(clientMessageId)) return
+          if (prepared.compact) this.v2Compact = undefined
+          reject(error)
+        })
+      })
+    }
     return new Promise<Response>((finish, reject) => {
-      const prompt: Prompt = { finish, started: false, cancelled: false }
+      const prompt: Prompt = {
+        finish, started: false, cancelled: false, usage: new TurnUsage(this.length)
+      }
       if (prepared.compact) prompt.compact = { from: this.length, status: 'pending' }
       this.local = prompt
       void sent.catch((error) => {
@@ -446,22 +616,48 @@ export class Session {
     setImmediate(() => finish({ result: { outcome: 'promptRequired' } }))
   }
 
+  private dropInsertions() {
+    for (const finish of this.insertions.values()) finish(failure(-32800, 'Request cancelled'))
+    this.insertions.clear()
+    this.v2Compact = undefined
+  }
+
   async cancel() {
-    if (this.cancellation || (!this.local && !this.running)) return
+    if (this.cancellation || (!this.busy && !this.running)) return
     const cancellation: Cancellation = {}
     this.cancellation = cancellation
     try {
       await this.server.call('CancelCascadeInvocation', { cascadeId: this.id })
-      if (this.cancellation === cancellation && this.local) this.local.cancelled = true
+      if (this.cancellation === cancellation) {
+        cancellation.confirmed = true
+        if (this.local) this.local.cancelled = true
+        this.dropInsertions()
+        if (!this.running && !this.local) this.finishCancellation()
+      }
     } catch {
       if (this.cancellation !== cancellation || cancellation.confirmed) return
       this.finishCancellation('Could not cancel turn. Follow-up not sent.')
       console.error('agy-acp: cancellation failed')
+      if (this.v2) throw new Error('Cancellation failed')
     }
+  }
+
+  // Only explicit v2 close stops foreground work. Disconnect just detaches the client.
+  async stopForeground() {
+    await this.cancel()
+    if (!this.running) return
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Still waiting for idle')), 5000)
+      this.onIdle = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+    }).finally(() => { this.onIdle = undefined })
   }
 
   close() {
     this.lifetime.abort()
+    this.dropInsertions()
     this.finishCancellation('Session closed. Follow-up not sent.')
     this.withdrawAll()
     this.push.close()
