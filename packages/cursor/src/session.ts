@@ -302,7 +302,7 @@ export class Session {
     if (this.interactions.pending) return failure(-32000, 'Waiting for user input')
     if (this.cancelling) return failure(-32000, 'Cancelling')
     const inject = steer || !!this.running
-    const command = !inject && blocks.every(b => b.type === 'text') ? message.text.trim() : ''
+    const command = !steer && blocks.every(b => b.type === 'text') ? message.text.trim() : ''
     const { messageId } = message
     const sessionId = this.id
     let response: Response | Promise<Response> = { result: { messageId } }
@@ -317,6 +317,7 @@ export class Session {
           return
         }
       }
+      if (command === '/compact' && inject) throw new HostError('Session busy')
       this.commands.expand(message)
       const userContext = { userMessage: message }
       const action = inject ? { injectContextAction: {

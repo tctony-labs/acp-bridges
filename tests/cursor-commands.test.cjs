@@ -85,3 +85,19 @@ test('skills discovery failures keep builtins and compact follows the real turn'
     assert.equal((await turn).result.stopReason, stopReason)
   }
 })
+
+test('v2 runs local commands during active turns and rejects compact while busy', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  const { sessionId } = a
+  const send = text => a.call('session/prompt', prompt(sessionId, text))
+  assert.ok((await send('working')).result.messageId)
+  await a.wait(() => a.updates().some(u => u.sessionUpdate === 'state_update' &&
+    u.state === 'running'))
+  assert.equal(f.requests('SendAction').length, 1)
+  assert.ok((await send('/status')).result.messageId)
+  assert.match(a.updates().at(-1).content.text, /Agent.*75%/s)
+  assert.equal((await send('/compact')).error?.message, 'Session busy')
+  assert.equal(f.requests('SendAction').length, 1)
+  f.settle()
+})
