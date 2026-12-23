@@ -81,3 +81,45 @@ test('usage bounds the entire cold start to five seconds', async t => {
   assert.match(stderr, /timed out/)
   assert.deepEqual(f.invocations().map(c => c.args), [['remote-control', 'start']])
 })
+
+test('turn usage replaces snapshots, deduplicates calls and excludes earlier turns', async t => {
+  const { client, server, until } = await fixture(t)
+  const a = client()
+  const { sessionId } = await a.open()
+  const conv = server.conversations.get(sessionId)
+  const planner = modelUsage => ({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    plannerResponse: { response: 'ok' },
+    metadata: { modelUsage }
+  })
+  const run = async (id, send) => {
+    a.request(id, 'session/prompt', promptParams(sessionId, 'hold'))
+    const start = conv.steps.length
+    await until(() => conv.steps.length > start)
+    send(start + 1)
+    const { msg } = await a.readUntil(m => m.id === id)
+    return msg.result.usage
+  }
+  const first = await run(5, i => {
+    const call = { messageId: 'call', inputTokens: '10', outputTokens: '1' }
+    conv.steps.push(planner(call))
+    server.sendStepsUpdate(conv, [i])
+    Object.assign(call, { outputTokens: '7', thinkingOutputTokens: '4', cacheReadTokens: '20' })
+    conv.steps.push(planner(call), planner({
+      responseId: 'b', inputTokens: 3, outputTokens: 5, cacheWriteTokens: 2
+    }))
+    server.sendStepsUpdate(conv, [i, i + 1, i + 2], { status: 'CASCADE_RUN_STATUS_IDLE' })
+  })
+  assert.deepEqual(first, { inputTokens: 13, outputTokens: 12, cachedReadTokens: 20,
+    cachedWriteTokens: 2, thoughtTokens: 4, totalTokens: 47 })
+  const second = await run(6, i => {
+    conv.steps.push(planner({ inputTokens: 2, outputTokens: 3 }))
+    server.sendStepsUpdate(conv, [1, i], { status: 'CASCADE_RUN_STATUS_IDLE' })
+  })
+  assert.equal(second.totalTokens, 5)
+  assert.equal(second.thoughtTokens, undefined)
+  const missing = await run(7, () => {
+    server.sendStepsUpdate(conv, [], { status: 'CASCADE_RUN_STATUS_IDLE' })
+  })
+  assert.equal(missing, undefined)
+})

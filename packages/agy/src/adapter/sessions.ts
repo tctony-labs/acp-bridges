@@ -10,12 +10,13 @@ import { createStepTracker } from './steps'
 import { buildInteractionReply, buildInteractionRequest } from './interactions'
 import { promptBlocksToMessage } from './turns'
 import { uriToPath } from './tools'
-import { readQuota } from './usage'
+import { readQuota, TurnUsage } from './usage'
 
 type Interaction = { index: number; step: Wire; key: string; kind: string }
 type Prompt = {
   finish: (result: Response) => void
   compact?: { from: number; status: 'pending' | 'done' | 'failed' }
+  usage: TurnUsage
   started: boolean
   cancelled: boolean
 }
@@ -254,7 +255,7 @@ export class Session {
         : 'No compaction confirmed.'
       this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
     }
-    prompt.finish({ result: { stopReason } })
+    prompt.finish({ result: { stopReason, usage: prompt.usage.result() } })
   }
 
   private async apply(update: Wire, snapshot: boolean, seedOnly: boolean) {
@@ -304,6 +305,7 @@ export class Session {
     const interactions: Interaction[] = []
     const waiting = new Set<string>()
     for (const { step, index } of entries) {
+      this.local?.usage.record(index, step.metadata?.modelUsage)
       const messageId = step.userInput?.clientMessageId
       const own = this.own.has(messageId)
       const compact = this.local?.compact
@@ -460,7 +462,9 @@ export class Session {
       return { result: { outcome: 'injected' } }
     }
     return new Promise<Response>((finish, reject) => {
-      const prompt: Prompt = { finish, started: false, cancelled: false }
+      const prompt: Prompt = {
+        finish, started: false, cancelled: false, usage: new TurnUsage(this.length)
+      }
       if (prepared.compact) prompt.compact = { from: this.length, status: 'pending' }
       this.local = prompt
       void sent.catch((error) => {
