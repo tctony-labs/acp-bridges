@@ -5,6 +5,7 @@ import { Account, configurePermissions } from './account'
 import { chunk, input, tool, userUpdates } from './content'
 import { history } from './history'
 import { Host, HostError, type Wire } from './host'
+import { Interactions } from './interactions'
 import { Models } from './models'
 
 type Pending = { turnId?: string; finish: (response: Response) => void }
@@ -23,6 +24,7 @@ function usage(value?: Wire) {
 
 export class Session {
   private push: Push
+  private interactions: Interactions
   private stream = new AbortController()
   private running?: string
   private own = new Set<string>()
@@ -42,9 +44,10 @@ export class Session {
 
   constructor(readonly id: string, private cwd: string, private client: Connection,
     readonly host: Host, readonly account: Account, private models: Models, private v2: boolean,
-    private pushEnabled: boolean,
+    forms: boolean, private pushEnabled: boolean,
     private systemPrompt: string | undefined, private lost: () => void) {
     this.push = new Push(client, id)
+    this.interactions = new Interactions(client, host, id, forms)
   }
 
   get setup() {
@@ -110,6 +113,9 @@ export class Session {
       void this.watchMetadata(signal).catch(() => {
         if (!signal.aborted) console.error('cursor-acp: live session metadata unavailable')
       })
+      const watch = this.host.watch('WatchSessionInteractions', { sessionId: this.id }, signal)
+      const pending = (await watch.next()).value
+      this.interactions.sync(pending.snapshot?.interactions ?? [])
       const consume = async () => {
         for await (const event of feed) {
           if (signal.aborted) return
@@ -122,7 +128,13 @@ export class Session {
           }
         }
       }
-      void consume().catch(() => {
+      const questions = async () => {
+        for await (const event of watch) {
+          if (signal.aborted) return
+          this.interactions.sync(event.state?.interactions ?? [])
+        }
+      }
+      void Promise.all([consume(), questions()]).catch(() => {
         if (!signal.aborted) this.lost()
       })
       if (this.v2) this.state()
@@ -259,6 +271,7 @@ export class Session {
       return new Promise(resolve => { this.followUp = resolve })
     }
     if (steer && !this.running) return required
+    if (this.interactions.pending) return failure(-32000, 'Waiting for user input')
     if (this.cancelling) return failure(-32000, 'Cancelling')
     const inject = steer || !!this.running
     const { messageId } = message
@@ -322,6 +335,7 @@ export class Session {
 
   close() {
     this.stream.abort()
+    this.interactions.sync([])
     this.push.close()
     this.running = undefined
     this.own.clear()

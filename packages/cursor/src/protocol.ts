@@ -25,6 +25,7 @@ async function metadata(host: Host, sessionId: string) {
 export class Adapter {
   private initialized = false
   private v2 = false
+  private forms = false
   private push = false
   private host = new Host(() => {
     this.account.clear()
@@ -41,6 +42,7 @@ export class Adapter {
   private initialize(params: Wire) {
     this.v2 = params.protocolVersion === 2
     const caps = this.v2 ? params.capabilities : params.clientCapabilities
+    this.forms = !!caps?.elicitation?.form
     this.push = !this.v2 && (params.clientInfo?.name === 'agent-shell' || !!caps?.session?.push)
     this.initialized = true
     const session = {
@@ -129,7 +131,7 @@ export class Adapter {
       if (!meta) return failure(-32000, 'Session not found')
       const models = new Models(catalog, meta.requestedModel ?? meta)
       const session = new Session(id, meta.workspace?.workspacePaths?.[0] ?? cwd,
-        this.client, host, account, models, this.v2, this.push, append,
+        this.client, host, account, models, this.v2, this.forms, this.push, append,
         () => { void this.recover(session) })
       const replay = method === 'session/load' || params.replayFrom?.type === 'start'
       try {

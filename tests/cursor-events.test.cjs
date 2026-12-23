@@ -94,3 +94,91 @@ test('Busy keeps turns separate and late results do not reopen a turn', async t 
     ['first', 'first', 'second'])
   assert.equal(pushes().length, 3)
 })
+
+function question(id) {
+  const options = [{ id: 'a', label: 'One' }, { id: 'b', label: 'Two' }]
+  const questions = [
+    { id: 'multi', prompt: 'Select', allowMultiple: true, options },
+    { id: 'other', prompt: 'Explain' }
+  ]
+  return { interactionId: id, interactionQuery: {
+    id: 'query-' + id, askQuestionInteractionQuery: { toolCallId: 'q', args: { questions } }
+  } }
+}
+
+test('YOLO keeps forms, multiple choices and cross-client withdrawals independent', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const b = f.client()
+  await b.init()
+  const { sessionId } = a
+  await b.call('session/resume', { sessionId, cwd: f.home })
+  const forms = c => c.frames.filter(m => m.method === 'elicitation/create')
+  const pending = [question('1'), question('2'), {
+    interactionId: '3', execApproval: { operation: { shell: { command: 'hidden' } } }
+  }]
+  f.interactions(pending)
+  f.interactions(pending)
+  await b.wait(() => forms(b).length === 2 && forms(a).length === 2)
+  const schema = forms(a)[0].params.requestedSchema
+  assert.deepEqual(schema.properties.question_0.items.anyOf.map(o => o.const), ['a', 'b'])
+  assert.equal(a.frames.some(m => m.method === 'session/request_permission'), false)
+  assert.ok((await a.call('session/prompt', prompt(sessionId, 'do not answer'))).error)
+  assert.equal(a.stderr().match(/execApproval/g).length, 1)
+  assert.doesNotMatch(a.stderr(), /hidden/)
+  const result = { action: 'accept', content: { question_0: ['b', 'a'], question_1: 'hello' } }
+  const replies = () => f.requests('RespondToInteraction').map(r => r.params.interactionResponse)
+  a.send({ id: forms(a)[0].id, result })
+  await a.wait(() => replies().length === 1)
+  assert.deepEqual(replies()[0].askQuestionInteractionResponse.result.success.answers, [
+    { questionId: 'multi', selectedOptionIds: ['b', 'a'] },
+    { questionId: 'other', selectedOptionIds: [], freeformText: 'hello' }
+  ])
+  f.interactions(pending.slice(1))
+  const cancel = await b.wait(() => b.frames.find(m => m.method === '$/cancel_request'))
+  assert.equal(cancel.params.requestId, forms(b)[0].id)
+  b.send({ id: forms(b)[0].id, result })
+  b.send({ id: forms(b)[1].id, result: { action: 'decline' } })
+  await b.wait(() => replies().length >= 2)
+  assert.equal(replies()[1].id, 'query-2')
+  assert.ok(replies()[1].askQuestionInteractionResponse.result.rejected)
+  assert.equal(f.requests('SendAction').length, 0)
+})
+
+test('MCP forms preserve types, retry submission errors and distinguish cancellation', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const schema = { type: 'object', properties: { n: { type: 'integer' } } }
+  f.interactions([{ interactionId: 'id', mcpElicitation: { elicitation: {
+    message: 'Choose', requestedSchemaJson: JSON.stringify(schema)
+  } } }])
+  const forms = () => a.frames.filter(m => m.method === 'elicitation/create')
+  await a.wait(() => forms().length === 1)
+  assert.deepEqual(forms()[0].params.requestedSchema, schema)
+  f.handlers.RespondToInteraction = () => ({ code: 'unavailable' })
+  a.send({ id: forms()[0].id, result: { action: 'accept', content: { n: 1 } } })
+  await a.wait(() => forms().length === 2)
+  f.handlers.RespondToInteraction = () => ({})
+  a.send({ id: forms()[1].id, result: { action: 'cancel' } })
+  await a.wait(() => f.requests('RespondToInteraction').length === 2)
+  assert.deepEqual(f.requests('RespondToInteraction').map(c => c.params.mcpElicitation),
+    [{ action: 1, content: { n: 1 } }, { action: 3 }])
+})
+
+test('only pending forms return after reconnect and invalid choices never reach the host', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const forms = () => a.frames.filter(m => m.method === 'elicitation/create')
+  f.interactions([question('old')])
+  await a.wait(() => forms().length)
+  f.handlers.WatchSessionInteractions = () => ({ snapshot: { interactions: [question('new')] } })
+  f.disconnect()
+  await a.wait(() => forms().length === 2)
+  const invalid = { action: 'accept', content: { question_0: ['unknown'], question_1: 'text' } }
+  a.send({ id: forms()[1].id, result: invalid })
+  await a.wait(() => forms().length === 3)
+  assert.equal(f.requests('RespondToInteraction').length, 0)
+  a.send({ id: forms()[2].id, result: { action: 'cancel' } })
+  await a.wait(() => f.requests('RespondToInteraction').length)
+  assert.equal(f.requests('RespondToInteraction')[0].params.interactionId, 'new')
+})
