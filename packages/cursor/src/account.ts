@@ -9,9 +9,11 @@ const loginRequired = 'Sign in with cursor-agent login and retry'
 function login() {
   try {
     const accounts: Wire = JSON.parse(readFileSync(join(home, 'auth.json'), 'utf8'))
-    const matches = Object.keys(accounts).filter(key => key.startsWith('cursor:'))
-    const account = matches.length === 1 && accounts[matches[0]]
-    if (account?.key && Date.parse(account.expires_at) > Date.now()) return account
+    const valid = Object.entries(accounts)
+      .filter(([key, value]) => key.startsWith('cursor:') && value?.key &&
+        Date.parse(value.expires_at) > Date.now())
+      .map(([, value]) => value)
+    if (valid.length === 1) return valid[0]
   } catch {
     // Never include a credential file or parser error in an ACP response.
   }
@@ -66,7 +68,7 @@ export class Account {
       lines.push(period + ': ' + Number(remaining.toFixed(2)) + '% remaining' +
         (reset ? ', resets ' + reset : ''))
     }
-    if (extra?.usedCents != null && !/DISABLED|UNAVAILABLE/.test(extra.mode ?? '')) {
+    if (extra?.usedCents != null && !/UNSPECIFIED|DISABLED|UNAVAILABLE/.test(extra.mode ?? '')) {
       const limit = extra.limitCents != null
         ? ' / $' + (Number(extra.limitCents) / 100).toFixed(2) : ''
       lines.push('On demand: $' + (Number(extra.usedCents) / 100).toFixed(2) + limit)
@@ -94,11 +96,12 @@ export async function configurePermissions(
     }
   }
   const mode = config.ui?.permission_mode
-  const profile = process.env.GROK_SANDBOX || config.sandbox?.profile || 'off'
+  const full = mode === 'always-approve'
+  const profile = process.env.GROK_SANDBOX || config.sandbox?.profile ||
+    (full ? 'off' : 'workspace')
   if (!['off', 'workspace', 'read-only'].includes(profile)) {
     throw new HostError('Unsupported Grok sandbox profile')
   }
-  const full = mode === 'always-approve'
   // The UI mode alone leaves the executor on its read-only pre-push policy.
   const type = profile === 'off' ? 1 : profile === 'workspace' ? 2 : 3
   const approvalMode = full ? 1 : 3

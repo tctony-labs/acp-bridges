@@ -79,6 +79,8 @@ test('usage only shows applicable on-demand charges', async t => {
   handlers.GetAccountUsage = () => ({ summary: { included: { usedPercent: 0 }, onDemand } })
   const usage = async () => (await run(bin, ['usage'], { env })).stdout
   assert.equal(await usage(), 'included: 100% remaining\n')
+  onDemand.mode = 'MODE_UNSPECIFIED'
+  assert.equal(await usage(), 'included: 100% remaining\n')
   Object.assign(onDemand, { mode: 'MODE_FIXED', usedCents: '250', limitCents: '2000' })
   assert.match(await usage(), /On demand: \$2.50 \/ \$20.00/)
 })

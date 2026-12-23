@@ -233,3 +233,31 @@ test('auth methods respect protocol version, paths normalize and list previews s
     assert.equal(list.result.sessions.length, 12)
     assert.ok(peak > 1 && peak <= 8)
   })
+
+test('auth ignores expired accounts alongside one valid login and defaults to workspace sandbox',
+  async t => {
+    const f = await fixture(t)
+    const now = Date.now()
+    const entry = (id, delta) => ({
+      user_id: id, key: 'key-' + id, create_time: new Date(now),
+      expires_at: new Date(now + delta)
+    })
+    fs.writeFileSync(f.auth, JSON.stringify({
+      'cursor:expired': entry('old', -10000),
+      'cursor:active': entry('new', 60000)
+    }))
+    fs.writeFileSync(f.config, '[ui]\npermission_mode = "auto"')
+    const a = await f.open(2)
+    const { sessionId } = a
+    assert.equal(f.requests('UpdateDaemonAuth').at(-1).params.clientInstanceId, 'cursor-acp:new:')
+    assert.ok((await a.call('session/prompt', prompt(sessionId, 'go'))).result)
+    const perms = f.requests('PushAgentHostSessionPermissions').at(-1).params.permissions
+    assert.equal(perms.userConfiguredPolicy.type, 2)
+    assert.equal(perms.readBoundary, 2)
+    f.settle()
+    fs.writeFileSync(f.auth, JSON.stringify({
+      'cursor:one': entry('one', 60000),
+      'cursor:two': entry('two', 60000)
+    }))
+    assert.equal((await a.call('auth/status')).result.state, 'unauthenticated')
+  })
