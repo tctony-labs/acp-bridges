@@ -79,6 +79,12 @@ test('reconnect only replays unseen turns and does not resubmit a running prompt
   f.disconnect()
   assert.ok((await pending).error)
   await a.wait(() => a.stderr().includes('session restored'))
+  await a.wait(() => a.updates().some(u => u.content?.text === 'answer two'))
+  const replay = a.frames.find(m => m.method === 'session/push')
+  if (replay) {
+    await a.wait(() => a.updates().some(u => u.sessionUpdate === 'session_push_end'))
+    a.send({ id: replay.id, result: {} })
+  }
   const text = a.updates().map(u => u.content?.text).filter(Boolean)
   assert.ok(!text.includes('answer one'))
   assert.equal(text.filter(t => t === 'answer two').length, 1)
