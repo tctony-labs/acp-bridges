@@ -207,12 +207,12 @@ export class Session {
     if (delta?.turnEnded && this.running) this.turnUsage = delta.turnEnded
     if (delta) await this.delta(delta)
     const end = event.turnSettled
-    if (!end || end.turnId !== this.running) return
+    if (!end || (end.turnId !== this.running && end.turnId !== this.local?.turnId)) return
     const cancelled = end.outcome?.endsWith('_INTERRUPTED')
     const failed = end.outcome?.endsWith('_FAILED')
     const result = { stopReason: cancelled ? 'cancelled' : 'end_turn',
       ...usage(end.usage ?? this.turnUsage) }
-    this.running = undefined
+    if (end.turnId === this.running) this.running = undefined
     if (failed) console.error('cursor-acp: agent-host turn failed')
     if (this.v2) {
       if (failed) this.update(chunk('agent_message_chunk', 'agent-host turn failed'))
@@ -384,7 +384,7 @@ export class Session {
   }
 
   async cancel() {
-    await this.sending
+    await this.sending?.catch(() => {})
     const turnId = this.running ?? this.local?.turnId
     if (!turnId || this.cancelling) return
     this.cancelling = turnId

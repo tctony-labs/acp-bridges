@@ -215,3 +215,22 @@ test('v2 retries reuse admitted message IDs across clients and restarts', async 
   assert.notEqual((await send(c, 'key-two')).result.messageId, messageId)
   assert.equal(f.requests('SendAction').length, 2)
 })
+
+test('local turns settle without turnStarted and cancel survives send errors', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  f.handlers.SendAction = () => ({ turnId: 'fast', deliveredAs: 'AGENT_HOST_SEND_DELIVERY_QUEUE' })
+  const fast = a.call('session/prompt', prompt(sessionId, 'quick'))
+  await a.wait(() => f.requests('SendAction').length === 1)
+  f.settle('fast', { outcome: 'AGENT_HOST_TURN_OUTCOME_FAILED' })
+  assert.ok((await fast).error)
+  let release
+  f.handlers.SendAction = () => new Promise(resolve => { release = resolve })
+  const failed = a.call('session/prompt', prompt(sessionId, 'fail'))
+  await a.wait(() => f.requests('SendAction').length === 2)
+  const cancel = a.call('session/cancel', { sessionId })
+  release({ code: 'unavailable' })
+  assert.ok((await failed).error)
+  assert.deepEqual((await cancel).result, {})
+})
