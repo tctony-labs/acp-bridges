@@ -280,3 +280,72 @@ test('single-choice form accepts empty selection with custom answer text', async
     { questionId: 'single', selectedOptionIds: [], freeformText: 'other answer' }
   ])
 })
+
+test('steering cancels pending forms, interrupts the turn and requests a new prompt', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  const first = a.call('session/prompt', prompt(sessionId, 'plan'))
+  await a.wait(() => f.requests('SendAction').length === 1)
+  f.interactions([question('ask-1')])
+  const form = await a.wait(() => a.frames.find(m => m.method === 'elicitation/create'))
+
+  const steered = a.call('_session/steering', {
+    ...prompt(sessionId, 'new question'),
+    _meta: { steering: { idleBehavior: 'promptRequired' } }
+  })
+  await a.wait(() => f.requests('InterruptTurn').length === 1)
+  const cancel = await a.wait(() => a.frames.find(m => m.method === '$/cancel_request'))
+  assert.equal(cancel.params.requestId, form.id)
+  assert.equal(f.requests('RespondToInteraction').length, 0)
+  assert.equal(f.requests('SendAction').length, 1)
+
+  const duplicate = await a.call('_session/steering', prompt(sessionId, 'second'))
+  assert.equal(duplicate.error?.message, 'Busy')
+
+  f.settle('turn', { outcome: 'AGENT_HOST_TURN_OUTCOME_INTERRUPTED' })
+  assert.equal((await first).result.stopReason, 'cancelled')
+  assert.equal((await steered).result.outcome, 'promptRequired')
+
+  const resend = a.call('session/prompt', prompt(sessionId, 'new question'))
+  await a.wait(() => f.requests('SendAction').length === 2)
+  f.settle('turn')
+  assert.equal((await resend).result.stopReason, 'end_turn')
+})
+
+test('steering keeps unsupported interactions blocked and preserves forms on cancel failure',
+  async t => {
+    const f = await fixture(t)
+    const a = await f.open()
+    const { sessionId } = a
+    const first = a.call('session/prompt', prompt(sessionId, 'plan'))
+    await a.wait(() => f.requests('SendAction').length === 1)
+    f.interactions([question('ask-1'), {
+      interactionId: 'approval-1',
+      execApproval: { operation: { shell: { command: 'rm -rf /tmp/x' } } }
+    }])
+    await a.wait(() => a.frames.some(m => m.method === 'elicitation/create'))
+
+    const blocked = await a.call('_session/steering', prompt(sessionId, 'skip approval'))
+    assert.equal(blocked.error?.message, 'Waiting for user input')
+    assert.equal(f.requests('InterruptTurn').length, 0)
+    assert.equal(a.frames.some(m => m.method === '$/cancel_request'), false)
+
+    f.interactions([question('ask-2')])
+    await a.wait(() => a.frames.filter(m => m.method === 'elicitation/create').length === 2)
+    f.handlers.InterruptTurn = () => ({ interrupted: false })
+    const failed = await a.call('_session/steering', prompt(sessionId, 'retry'))
+    assert.equal(failed.error?.message, 'Cancel failed')
+    assert.equal(a.frames.filter(m => m.method === '$/cancel_request').length, 1)
+
+    f.handlers.InterruptTurn = () => ({ interrupted: true })
+    await a.call('session/cancel', { sessionId })
+    f.settle('turn', { outcome: 'AGENT_HOST_TURN_OUTCOME_INTERRUPTED' })
+    assert.equal((await first).result.stopReason, 'cancelled')
+    assert.equal(a.frames.filter(m => m.method === '$/cancel_request').length, 2)
+
+    const next = a.call('session/prompt', prompt(sessionId, 'after cancel'))
+    await a.wait(() => f.requests('SendAction').length === 2)
+    f.settle('turn')
+    assert.equal((await next).result.stopReason, 'end_turn')
+  })

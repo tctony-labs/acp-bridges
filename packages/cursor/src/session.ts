@@ -217,6 +217,7 @@ export class Session {
     if (!end || (end.turnId !== this.running && end.turnId !== this.local?.turnId)) return
     const cancelled = end.outcome?.endsWith('_INTERRUPTED')
     const failed = end.outcome?.endsWith('_FAILED')
+    if (cancelled || this.cancelling) this.interactions.withdrawForms()
     const result = { stopReason: cancelled ? 'cancelled' : 'end_turn',
       ...usage(end.usage ?? this.turnUsage) }
     if (end.turnId === this.running) this.running = undefined
@@ -299,6 +300,25 @@ export class Session {
       return new Promise(resolve => { this.followUp = resolve })
     }
     if (steer && !this.running) return required
+    if (steer && this.interactions.pending) {
+      if (this.interactions.unsupported) return failure(-32000, 'Waiting for user input')
+      if (this.followUp) return failure(-32000, 'Busy')
+      const followUp = new Promise<Response>(resolve => { this.followUp = resolve })
+      try {
+        await this.cancel()
+      } catch {
+        if (!this.followUp) return followUp
+        this.followUp = undefined
+        return failure(-32000, 'Cancel failed')
+      }
+      this.interactions.withdrawForms()
+      if (this.cancelling || this.running) return followUp
+      if (this.followUp) {
+        this.followUp = undefined
+        return required
+      }
+      return followUp
+    }
     if (this.interactions.pending) return failure(-32000, 'Waiting for user input')
     if (this.cancelling) return failure(-32000, 'Cancelling')
     const inject = steer || !!this.running

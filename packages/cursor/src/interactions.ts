@@ -92,6 +92,22 @@ export class Interactions {
     return this.active.size > 0
   }
 
+  get unsupported() {
+    for (const request of this.active.values()) {
+      if (request === undefined) return true
+    }
+    return false
+  }
+
+  withdrawForms() {
+    for (const [id, request] of this.active) {
+      if (request === undefined) continue
+      this.client.withdraw(request)
+      this.active.delete(id)
+    }
+    this.latest = this.latest.filter(item => this.active.has(item.interactionId))
+  }
+
   sync(items: Wire[]) {
     this.latest = items
     for (const [id, request] of this.active) {
