@@ -46,7 +46,8 @@ test('/skills refreshes completions and skill prompts preserve text and history'
   assert.ok(commands(await a.read()).includes('$triage'))
   opts.skills = ['review']
   const refresh = await call(a, 4, 'session/prompt', promptParams(sessionId, '/skills'))
-  assert.deepEqual(commands(refresh.seen.find(commands)), ['usage', 'skills', 'compact', '$review'])
+  assert.deepEqual(commands(refresh.seen.find(commands)),
+    ['usage', 'rename', 'skills', 'compact', '$review'])
   assert.match(response(refresh.seen), /\/\$review/)
   assert.equal(sent(server).length, 0)
   opts.failCommands = true
@@ -80,7 +81,7 @@ test('missing commands leave /usage usable and never send /compact as text', asy
   const { client, server } = await fixture(t, { server: opts })
   const a = client()
   const { sessionId } = await a.open()
-  assert.deepEqual(commands(await a.read()), ['usage', 'skills'])
+  assert.deepEqual(commands(await a.read()), ['usage', 'rename', 'skills'])
   for (const text of ['/compact', '/skills']) {
     const { msg } = await call(a, 4, 'session/prompt', promptParams(sessionId, text))
     assert.ok(msg.error)

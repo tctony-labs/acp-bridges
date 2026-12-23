@@ -20,6 +20,18 @@ type Prompt = {
 }
 type Cancellation = { confirmed?: boolean; followUp?: Prompt['finish'] }
 
+export async function rename(
+  server: SharedServer, cascadeId: string, value: unknown, session?: Session
+) {
+  const title = typeof value === 'string' && value.trim()
+  if (!title) return failure(-32602, 'Missing title')
+  await server.call('UpdateConversationAnnotations', {
+    cascadeId, annotations: { title }, mergeAnnotations: true
+  })
+  session?.update({ sessionUpdate: 'session_info_update', title })
+  return { result: { title } }
+}
+
 export class Session {
   private lifetime = new AbortController()
   private push: Push
@@ -393,6 +405,14 @@ export class Session {
       return { result: { outcome: 'promptRequired' } }
     }
     const command = !steer && blocks.every(b => b?.type === 'text') && plainText.trim()
+    const renameCommand = command && /^\/rename(?:\s+([\s\S]+))?$/.exec(command)
+    if (renameCommand) {
+      const reply = await rename(this.server, this.id, renameCommand[1], this)
+      if ('error' in reply) return reply
+      const text = 'Session renamed to ' + reply.result.title
+      this.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+      return { result: { stopReason: 'end_turn' } }
+    }
     if (command === '/usage' || command === '/skills') {
       if (command === '/skills') {
         if (!(await this.refreshCommands())) return failure(-32000, 'Could not refresh skills')

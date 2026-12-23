@@ -4,7 +4,8 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { RpcError, type Wire } from '../shared-server/connect'
 import { SharedServer } from '../shared-server/discovery'
 import { buildModelCatalog, presetToMode } from './config'
-import { Session } from './sessions'
+import { createStepTracker } from './steps'
+import { Session, rename } from './sessions'
 import { uriToPath } from './tools'
 
 export class Adapter {
@@ -39,12 +40,12 @@ export class Adapter {
     return {
       result: {
         protocolVersion: 1,
-        _meta: { steering: { supported: true } },
+        _meta: { steering: { supported: true }, sessionRead: { supported: true } },
         agentInfo: { name: 'agy-shared-server', version: endpoint.version || '1.6.1' },
         agentCapabilities: {
           loadSession: true,
           promptCapabilities: { image: true, embeddedContext: true },
-          sessionCapabilities: { list: {}, resume: {}, fork: {}, title: {} }
+          sessionCapabilities: { list: {}, resume: {}, fork: {}, title: {}, close: {}, options: {} }
         },
         authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }]
       }
@@ -184,6 +185,14 @@ export class Adapter {
       }
 
       const id = params.sessionId
+      if (method === 'session/options') {
+        if (id !== undefined || (params.cwd != null &&
+            (typeof params.cwd !== 'string' || !isAbsolute(params.cwd)))) {
+          return failure(-32602, 'Invalid request')
+        }
+        const selection = { ...this.catalog.resolveInitialSelection(), mode: this.mode }
+        return { result: { configOptions: this.catalog.buildConfigOptions(selection) } }
+      }
       if (method === 'session/list' || method === 'session/new') {
         if (id !== undefined) return failure(-32602, 'Invalid request')
         if (method === 'session/list') return await this.list(params.cwd)
@@ -202,6 +211,18 @@ export class Adapter {
           this.loading.delete(id)
         }
       }
+      if (method === 'session/set_title') {
+        return await rename(this.server, id, params.title, session)
+      }
+      if (method === '_session/read') {
+        const { steps = [] } = await this.server.call('GetCascadeTrajectorySteps', {
+          cascadeId: id, stepOffset: 0, disableRehydration: false
+        })
+        const tracker = createStepTracker()
+        const updates = steps.flatMap((step: Wire, index: number) =>
+          tracker.diffStep(index, step, false, false).updates)
+        return { result: { sessionId: id, updates } }
+      }
       if (!session) return failure(-32000, 'Session unavailable')
       switch (method) {
         case 'session/prompt':
@@ -218,17 +239,6 @@ export class Adapter {
         case 'session/set_mode':
         case 'session/set_model':
           return session.configure(method, params)
-        case 'session/set_title': {
-          const title = typeof params.title === 'string' && params.title.trim()
-          if (!title) return failure(-32602, 'Missing sessionId or title')
-          await this.server.call('UpdateConversationAnnotations', {
-            cascadeId: id,
-            annotations: { title },
-            mergeAnnotations: true
-          })
-          session.update({ sessionUpdate: 'session_info_update', title })
-          return { result: { title } }
-        }
         default:
           return failure(-32601, 'Unsupported method: ' + method)
       }
