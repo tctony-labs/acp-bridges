@@ -4,7 +4,7 @@ import { Push } from '@tctony/acp-core/push'
 import { Account, configurePermissions } from './account'
 import { Commands } from './commands'
 import { chunk, input, tool, userUpdates } from './content'
-import { history } from './history'
+import { historyTurns } from './history'
 import { Host, HostError, type Wire } from './host'
 import { Interactions } from './interactions'
 import { Models } from './models'
@@ -109,9 +109,16 @@ export class Session {
       if (!sameTurn) this.turnUsage = undefined
       if (mode === 'load' || mode === 'recover') {
         const skip = mode === 'recover' ? this.seen : undefined
-        for (const record of await history(this.host, this.id, this.v2, skip)) {
-          if (record.sessionUpdate === 'user_message_chunk') this.remember(record.messageId)
-          this.update(record)
+        for (const turn of await historyTurns(this.host, this.id, this.v2, skip)) {
+          if (turn.id) this.seen.add(turn.id)
+          for (const record of turn.updates) {
+            if (record.sessionUpdate === 'user_message_chunk') this.remember(record.messageId)
+          }
+          if (mode === 'recover' && !this.v2 && this.pushEnabled) {
+            this.push.append(turn.updates, false)
+          } else {
+            for (const record of turn.updates) this.update(record)
+          }
         }
         if (this.v2 && mode === 'load') this.update({ sessionUpdate: 'replay_complete' })
       }

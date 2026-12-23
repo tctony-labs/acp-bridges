@@ -74,25 +74,49 @@ test('reconnect only replays unseen turns and does not resubmit a running prompt
   const { sessionId } = a
   const pending = a.call('session/prompt', prompt(sessionId, 'go'))
   await a.wait(() => f.requests('SendAction').length)
-  turns = [...turns, key('two')]
   f.sessions.get(sessionId).runningTurnId = undefined
   f.disconnect()
   assert.ok((await pending).error)
   await a.wait(() => a.stderr().includes('session restored'))
   await a.wait(() => a.updates().some(u => u.content?.text === 'answer two'))
   const replay = a.frames.find(m => m.method === 'session/push')
-  if (replay) {
-    await a.wait(() => a.updates().some(u => u.sessionUpdate === 'session_push_end'))
-    a.send({ id: replay.id, result: {} })
-  }
+  assert.ok(replay)
+  await a.wait(() => a.updates().some(u => u.sessionUpdate === 'session_push_end'))
+  a.send({ id: replay.id, result: {} })
   const text = a.updates().map(u => u.content?.text).filter(Boolean)
   assert.ok(!text.includes('answer one'))
   assert.equal(text.filter(t => t === 'answer two').length, 1)
   assert.equal(f.requests('SendAction').length, 1)
   assert.equal(f.requests('UpdateDaemonAuth').length, 2)
+  f.disconnect()
+  await a.wait(() => a.stderr().split('session restored').length === 3)
+  assert.equal(a.updates().filter(u => u.content?.text === 'answer two').length, 1)
   f.event({ turnStarted: { turnId: 'other' } })
   f.delta({ textDelta: { text: 'new event' } })
   await a.wait(() => a.updates().some(u => u.content?.text === 'new event'))
+})
+
+test('list preview falls back to text blob and survives empty pages', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  const blobUser = field(18, 'body')
+  const blobTurn = field(1, field(1, 'user'))
+  const blobPage = {
+    turns: [{ turnBlobId: key('t') }],
+    blobs: [
+      { blobId: key('t'), data: key(blobTurn) },
+      { blobId: key('user'), data: key(blobUser) },
+      { blobId: key('body'), data: key('  from   blob  ') }
+    ]
+  }
+  f.handlers.ListSessionTurns = () => ({ page: blobPage })
+  const withBlob = await a.call('session/list', { cwd: f.home })
+  assert.equal(withBlob.result.sessions[0].title, 'from blob')
+  f.handlers.ListSessionTurns = () => ({})
+  const empty = await a.call('session/list', { cwd: f.home })
+  assert.equal(empty.result.sessions[0].sessionId, sessionId)
+  assert.equal(empty.result.sessions[0].title, undefined)
 })
 
 test('v2 resume with replayFrom and v1 list pagination', async t => {

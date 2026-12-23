@@ -151,28 +151,31 @@ export async function preview(host: Host, sessionId: string) {
   const { page } = await host.call('ListSessionTurns', {
     sessionId, pageParams: { limit: 1, maxPageBytes: '65536' }
   })
-  const read = (id?: string) => {
-    const blob = page.blobs?.find((b: Wire) => b.blobId === id)
-    return fields(blob && Buffer.from(blob.data, 'base64'))
+  const blob = (id?: string) => {
+    const entry = page?.blobs?.find((b: Wire) => b.blobId === id)
+    return entry && Buffer.from(entry.data, 'base64')
   }
-  const turn = read(page.turns?.[0]?.turnBlobId)
-  const message = read(fields(turn.first(1)).ref(1))
-  return message.text(1)?.trim().replace(/\s+/g, ' ').slice(0, 100)
+  const turn = fields(blob(page?.turns?.[0]?.turnBlobId))
+  const message = fields(blob(fields(turn.first(1)).ref(1)))
+  const text = message.text(1) || blob(message.ref(18))?.toString()
+  return text?.trim().replace(/\s+/g, ' ').slice(0, 100)
 }
 
-export async function history(host: Host, sessionId: string, v2: boolean,
+export async function historyTurns(host: Host, sessionId: string, v2: boolean,
   skip?: Set<string>) {
-  const pages: Wire[][] = []
+  const pages: Array<Array<{ id: string; updates: Wire[] }>> = []
   let before
   do {
     const { page } = await host.call('ListSessionTurns', { sessionId, before })
-    const updates: Wire[] = []
+    const turns: Array<{ id: string; updates: Wire[] }> = []
     const blobs = new Map<string, Buffer>()
-    for (const blob of page.blobs ?? []) blobs.set(blob.blobId, Buffer.from(blob.data, 'base64'))
-    for (const row of page.turns ?? []) {
+    for (const blob of page?.blobs ?? []) blobs.set(blob.blobId, Buffer.from(blob.data, 'base64'))
+    for (const row of page?.turns ?? []) {
       if (skip?.has(row.turnBlobId)) continue
+      const updates: Wire[] = []
       if (row.omitted) {
         updates.push(chunk('agent_message_chunk', '[History unavailable]'))
+        turns.push({ id: row.turnBlobId, updates })
         continue
       }
       const agent = fields(blobs.get(row.turnBlobId)).first(1)
@@ -196,9 +199,14 @@ export async function history(host: Host, sessionId: string, v2: boolean,
         const step = blobs.get(key)
         if (step) updates.push(...stepUpdates(step, key, v2, blobs))
       }
+      turns.push({ id: row.turnBlobId, updates })
     }
-    pages.unshift(updates)
-    before = page.nextCursor
+    pages.unshift(turns)
+    before = page?.nextCursor
   } while (before)
   return pages.flat()
+}
+
+export async function history(host: Host, sessionId: string, v2: boolean, skip?: Set<string>) {
+  return (await historyTurns(host, sessionId, v2, skip)).flatMap(turn => turn.updates)
 }
