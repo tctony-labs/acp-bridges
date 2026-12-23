@@ -1,0 +1,75 @@
+import { randomUUID } from 'node:crypto'
+import { inlineImage, localImageLink } from '@tctony/acp-core/local-image'
+import { Host, HostError, type Wire } from './host'
+
+export function input(blocks: Wire[], mode: number) {
+  if (!Array.isArray(blocks)) throw new HostError('Invalid prompt', -32602)
+  let text = ''
+  const selectedImages = []
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') throw new HostError('Invalid prompt block', -32602)
+    const link = localImageLink(block)
+    if (typeof link === 'string') throw new HostError(link, -32602)
+    const resource = block.type === 'resource' ? block.resource : undefined
+    if (link || block.type === 'image' || resource?.blob !== undefined) {
+      const image = link || (resource ? inlineImage(resource.mimeType, resource.blob)
+        : inlineImage(block.mimeType, block.data))
+      if (!image || resource?.text !== undefined) throw new HostError('Invalid image', -32602)
+      selectedImages.push({ uuid: randomUUID(), mimeType: image.mimeType, data: image.data })
+    } else {
+      const part = block.type === 'resource_link' ? block.uri
+        : block.type === 'text' ? block.text : resource?.text
+      if (typeof part !== 'string') throw new HostError('Unsupported prompt block', -32602)
+      text += part
+    }
+  }
+  if (!text.trim() && !selectedImages.length) throw new HostError('Empty prompt', -32602)
+  const selectedContext: Wire = { selectedImages }
+  return { messageId: randomUUID(), mode, text, selectedContext }
+}
+
+export function chunk(sessionUpdate: string, text: string, messageId?: string) {
+  return { sessionUpdate, messageId, content: { type: 'text', text } }
+}
+
+export async function userUpdates(host: Host, sessionId: string, message: Wire) {
+  const { messageId, text, selectedContext } = message
+  const updates: Wire[] = []
+  if (message.isSimulatedMsg) return updates
+  if (text) updates.push(chunk('user_message_chunk', text, messageId))
+  for (const image of selectedContext?.selectedImages ?? []) {
+    let data = image.data ?? image.blobIdWithData?.data
+    if (!data && image.blobId) {
+      const result = await host.call('GetSessionBlobs', {
+        sessionId, blobIds: [image.blobId]
+      }).catch(() => undefined)
+      data = result?.blobs?.find((b: Wire) => b.blobId === image.blobId)?.data
+    }
+    const content = inlineImage(image.mimeType, data)
+    updates.push(content ? { sessionUpdate: 'user_message_chunk', messageId, content }
+      : chunk('user_message_chunk', '[Image unavailable]', messageId))
+  }
+  return updates
+}
+
+export function tool(event: Wire, done: boolean, v2: boolean) {
+  const call = event.toolCall ?? {}
+  const key = Object.keys(call).find(key => key.endsWith('ToolCall')) ?? 'unknown'
+  const name = key.replace(/ToolCall$/, '')
+  const { args = {}, result } = call[key] ?? {}
+  const path = args.path ?? args.filePath
+  const failed = result && Object.keys(result).some(key =>
+    /failure|error|rejected|denied|timeout|notfound/i.test(key))
+  const output = result?.success ?? result?.failure
+  const text = [output?.stdout, output?.stderr, output?.content, output?.diffString,
+    output?.message].filter(t => typeof t === 'string' && t).join('\n')
+  const kind = name === 'shell' ? 'execute' : path ? (name === 'read' ? 'read' : 'edit') : 'other'
+  return {
+    sessionUpdate: done || v2 ? 'tool_call_update' : 'tool_call',
+    toolCallId: event.callId || call.toolCallId, kind,
+    title: args.command || (path ? name + ' ' + path : name),
+    status: done ? failed ? 'failed' : 'completed' : 'in_progress',
+    rawInput: args, rawOutput: result, locations: path ? [{ path }] : undefined,
+    content: text ? [{ type: 'content', content: { type: 'text', text } }] : undefined
+  }
+}

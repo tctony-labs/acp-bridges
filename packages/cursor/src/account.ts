@@ -1,3 +1,4 @@
+import { parse } from 'smol-toml'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatResetTime } from '@tctony/acp-core/reset-time'
@@ -73,4 +74,44 @@ export class Account {
     if (!lines.length) throw new HostError('Account usage unavailable')
     return lines.join('\n')
   }
+}
+
+export async function configurePermissions(
+  host: Host, sessionId: string, clientInstanceId: string
+) {
+  const config: Wire = {}
+  for (const file of [join(home, 'config.toml'), process.env.GROK_CONFIG_PATH]) {
+    if (!file) continue
+    try {
+      const layer: Wire = parse(readFileSync(file, 'utf8'))
+      for (const key of ['ui', 'sandbox']) {
+        config[key] = { ...config[key], ...layer[key] }
+      }
+    } catch (error) {
+      if (file !== process.env.GROK_CONFIG_PATH &&
+          (error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw new HostError('Could not read Grok config.toml')
+    }
+  }
+  const mode = config.ui?.permission_mode
+  const profile = process.env.GROK_SANDBOX || config.sandbox?.profile || 'off'
+  if (!['off', 'workspace', 'read-only'].includes(profile)) {
+    throw new HostError('Unsupported Grok sandbox profile')
+  }
+  const full = mode === 'always-approve'
+  // The UI mode alone leaves the executor on its read-only pre-push policy.
+  const type = profile === 'off' ? 1 : profile === 'workspace' ? 2 : 3
+  const approvalMode = full ? 1 : 3
+  await host.call('SetSessionPermissionMode', {
+    sessionId, clientFrontEnd: 3, canPresentPermissionPrompt: false,
+    configuredMode: full ? 3 : mode === 'auto' ? 2 : 1,
+    hookPermissionMode: full ? 4 : mode === 'auto' ? 3 : 1
+  })
+  const result = await host.call('PushAgentHostSessionPermissions', {
+    sessionId, clientInstanceId, permissions: {
+      approvalMode, autoMode: mode === 'auto', readBoundary: type === 1 ? 1 : 2,
+      userConfiguredPolicy: { type }, promptWorkspaceWrites: !full
+    }
+  })
+  if (!result.accepted) console.error('cursor-acp: another client may own this session policy')
 }

@@ -16,6 +16,7 @@
     "build": "node ../../scripts/build.mjs"
   },
   "devDependencies": {
-    "@tctony/acp-core": "workspace:*"
+    "@tctony/acp-core": "workspace:*",
+    "smol-toml": "1.9.1"
   }
 }

@@ -1,7 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises'
+import { Connection } from '@tctony/acp-core/acp'
+import { stdio } from '@tctony/acp-core/stdio'
 import { version } from '../package.json'
 import { Account } from './account'
 import { Host, HostError, leaderPid, socket } from './host'
+import { Adapter } from './protocol'
 
 async function daemon(command: string) {
   const host = new Host(() => {})
@@ -45,7 +48,15 @@ async function daemon(command: string) {
 
 const [command, action, ...rest] = process.argv.slice(2)
 try {
-  if (command === '--version' && !action) {
+  if (command === undefined) {
+    const { input, send } = stdio()
+    const client = new Connection(send)
+    const adapter = new Adapter(client)
+    for await (const line of input) {
+      void client.receive(line, (method, params) => adapter.call(method, params))
+    }
+    adapter.close()
+  } else if (command === '--version' && !action) {
     console.log(version)
   } else if (command === 'usage' && !action) {
     const host = new Host(() => {})

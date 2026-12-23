@@ -43,6 +43,9 @@ importers:
       '@tctony/acp-core':
         specifier: workspace:*
         version: link:../core
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
 
 packages:
 
@@ -213,6 +216,10 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
+  smol-toml@1.9.1:
+    resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
+    engines: {node: '>= 18'}
+
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
@@ -349,6 +356,8 @@ snapshots:
       '@esbuild/win32-arm64': 0.28.1
       '@esbuild/win32-ia32': 0.28.1
       '@esbuild/win32-x64': 0.28.1
+
+  smol-toml@1.9.1: {}
 
   typescript@5.9.3: {}
 

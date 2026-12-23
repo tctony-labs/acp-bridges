@@ -1,0 +1,215 @@
+import { randomUUID } from 'node:crypto'
+import { isAbsolute, resolve } from 'node:path'
+import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { version } from '../package.json'
+import { Account } from './account'
+import { Host, HostError, type Wire } from './host'
+import { Models } from './models'
+import { Session } from './session'
+
+const info = { name: '@tctony/cursor-acp', title: 'Cursor', version }
+
+function invalid() {
+  return failure(-32602, 'Invalid params')
+}
+
+async function metadata(host: Host, sessionId: string) {
+  const result = await host.call('ListSessions', {
+    local: {}, allWorkspaces: true, sessionId, includeArchived: true
+  })
+  return result.sessions?.find((s: Wire) => s.sessionId === sessionId)
+}
+
+export class Adapter {
+  private initialized = false
+  private v2 = false
+  private push = false
+  private host = new Host(() => {
+    this.account.clear()
+    for (const session of this.sessions.values()) session.close()
+    this.sessions.clear()
+  })
+  private account = new Account(this.host)
+  private sessions = new Map<string, Session>()
+  private loading = new Set<string>()
+
+  constructor(private client: Connection) {}
+
+  private initialize(params: Wire) {
+    this.v2 = params.protocolVersion === 2
+    const caps = this.v2 ? params.capabilities : params.clientCapabilities
+    this.push = !this.v2 && (params.clientInfo?.name === 'agent-shell' || !!caps?.session?.push)
+    this.initialized = true
+    const session = {
+      delete: {}, additionalDirectories: {}, fork: {}, options: {}, title: {}, systemPrompt: {}
+    }
+    const auth = { name: 'Use existing Cursor login' }
+    const common = { _meta: { steering: { supported: true } } }
+    return { result: this.v2 ? {
+      ...common, protocolVersion: 2, info,
+      authMethods: [{ ...auth, type: 'agent', methodId: 'cursor_login' }],
+      capabilities: { auth: { status: {} },
+        session: { ...session, prompt: { embeddedContext: {}, image: {} } } }
+    } : {
+      ...common, protocolVersion: 1, agentInfo: info,
+      authMethods: [{ ...auth, id: 'cursor_login' }],
+      agentCapabilities: {
+        auth: { status: {} },
+        promptCapabilities: { embeddedContext: true, image: true },
+        sessionCapabilities: { ...session, list: {}, close: {}, resume: {} }
+      }
+    } }
+  }
+
+  private async list(params: Wire) {
+    const cwd = params.cwd
+    if (cwd != null && (typeof cwd !== 'string' || !isAbsolute(cwd))) return invalid()
+    const { host } = this
+    await host.ready()
+    const cursor = params.cursor?.match?.(/^(\d+):(.+)$/)
+    if (params.cursor != null && !cursor) return invalid()
+    const { sessions = [] } = await host.call('ListSessions', {
+      local: {}, limit: 100, allWorkspaces: !cwd, workspacePathsFilter: cwd ? [resolve(cwd)] : [],
+      updatedBeforeMs: cursor?.[1], updatedBeforeSessionId: cursor?.[2]
+    })
+    const last = sessions.at(-1)
+    const nextCursor = sessions.length === 100 && last.updatedAt
+      ? Date.parse(last.updatedAt) + ':' + last.sessionId : undefined
+    const rows = sessions.filter((s: Wire) => !cwd ||
+      s.workspace?.workspacePaths?.some((path: string) => resolve(path) === resolve(cwd)))
+    const entries = await Promise.all(rows.map(async (s: Wire) => ({
+      sessionId: s.sessionId, cwd: s.workspace?.workspacePaths?.[0] ?? cwd ?? '',
+      title: s.title,
+      updatedAt: s.updatedAt
+    })))
+    return { result: { nextCursor, sessions: entries } }
+  }
+
+  private async setup(method: string, params: Wire) {
+    const create = method === 'session/new'
+    const fork = method === 'session/fork'
+    const preview = method === 'session/options'
+    const { cwd, additionalDirectories = [], systemPrompt, sessionId: source } = params
+    if (typeof cwd !== 'string' || !isAbsolute(cwd) || !Array.isArray(additionalDirectories) ||
+        additionalDirectories.some(d => typeof d !== 'string' || !isAbsolute(d)) ||
+        params.replayFrom && params.replayFrom.type !== 'start') return invalid()
+    if (params.mcpServers != null && !Array.isArray(params.mcpServers)) return invalid()
+    if (params.mcpServers?.length) return failure(-32602, 'MCP overrides unsupported')
+    if (systemPrompt != null && (systemPrompt.mode !== 'append' ||
+        !Array.isArray(systemPrompt.content) ||
+        !systemPrompt.content.length || systemPrompt.content.some((b: Wire) =>
+          b?.type !== 'text' || typeof b.text !== 'string'))) return invalid()
+    const append = systemPrompt?.content.map((b: Wire) => b.text).join('\n\n')
+    if (append != null && !append.trim()) return invalid()
+    const id = create || fork || preview ? randomUUID() : source
+    if (this.loading.has(id)) return failure(-32000, 'Session busy')
+    this.loading.add(id)
+    try {
+      const { host, account } = this
+      const clientId = await account.authenticate()
+      const catalog = await host.call('ListModels', {})
+      if (preview) {
+        const configOptions = new Models(catalog).configOptions(this.v2)
+        return { result: { configOptions } }
+      }
+      const workspacePaths = [cwd, ...additionalDirectories]
+      if (create) {
+        await host.call('CreateSession', { sessionId: id, clientInstanceId: clientId,
+          local: {}, sessionOptions: { workspacePaths } })
+      } else if (fork) {
+        await host.call('ForkSession', { sessionId: source, forkSessionId: id,
+          workspace: { workspacePaths } })
+      } else if (additionalDirectories.length) {
+        return failure(-32602, 'Additional directories require a new session')
+      }
+      const meta = create ? {} : await metadata(host, id)
+      if (!meta) return failure(-32000, 'Session not found')
+      const models = new Models(catalog, meta.requestedModel ?? meta)
+      const session = new Session(id, meta.workspace?.workspacePaths?.[0] ?? cwd,
+        this.client, host, account, models, this.v2, this.push, append,
+        () => { session.close(); this.sessions.delete(id) })
+      try {
+        await session.open(meta, create ? 'new' : 'resume')
+      } catch (error) {
+        session.close()
+        throw error
+      }
+      this.sessions.get(id)?.close()
+      this.sessions.set(id, session)
+      return { result: { ...session.setup, ...(create || fork ? { sessionId: id } : {}) } }
+    } finally {
+      this.loading.delete(id)
+    }
+  }
+
+  async call(method: string, params: Wire): Promise<Response> {
+    try {
+      if (method === 'initialize') return this.initialize(params)
+      if (!this.initialized) return failure(-32000, 'Initialize first')
+      if (method === 'auth/status' || method === 'authentication/status') {
+        const result = this.account.status()
+        if (method === 'auth/status') return { result }
+        return { result: { type: result.state === 'authenticated' ? 'cursor' : result.state } }
+      }
+      if (method === (this.v2 ? 'auth/login' : 'authenticate')) {
+        if (params.methodId !== 'cursor_login') return invalid()
+        await this.account.authenticate()
+        return { result: {} }
+      }
+      if (method === 'session/list') return await this.list(params)
+      const sessionId = params.sessionId
+      if (['session/new', 'session/options'].includes(method)) {
+        return await this.setup(method, params)
+      }
+      if (this.v2 && ['session/load', 'session/set_model', 'session/set_mode'].includes(method)) {
+        return failure(-32601, 'Method not found')
+      }
+      if (!sessionId || typeof sessionId !== 'string') return invalid()
+      if (this.loading.has(sessionId)) return failure(-32000, 'Session busy')
+      const session = this.sessions.get(sessionId)
+      if (method === 'session/close') {
+        this.sessions.delete(sessionId)
+        session?.close()
+        return { result: {} }
+      }
+      if (['session/resume', 'session/fork'].includes(method)) {
+        return await this.setup(method, params)
+      }
+      if (['session/set_title', '_session/rename', 'session/delete', '_session/archive',
+        '_session/unarchive'].includes(method)) {
+        const { host } = this
+        await host.ready()
+        if (method === 'session/set_title' || method === '_session/rename') {
+          const title = params.title ?? params.name
+          if (typeof title !== 'string' || !title.trim()) return invalid()
+          await host.call('SetSessionTitle', { sessionId, title })
+        } else {
+          const archived = method !== '_session/unarchive'
+          await host.call('SetSessionArchived', { sessionId, archived })
+        }
+        return { result: {} }
+      }
+      if (!session) return failure(-32000, 'Session not open')
+      switch (method) {
+        case 'session/cancel':
+          await session.cancel()
+          return { result: {} }
+        case '_session/steering':
+        case 'session/prompt': return await session.prompt(params, method === '_session/steering')
+        case 'session/set_config_option': return await session.select(params.configId, params.value)
+        case 'session/set_mode': return await session.select('mode', params.modeId)
+        case 'session/set_model': return await session.select('model', params.modelId)
+        default: return failure(-32601, 'Method not found')
+      }
+    } catch (error) {
+      if (error instanceof HostError) return failure(error.code, error.message)
+      return failure(-32000, 'agent-host request failed')
+    }
+  }
+
+  close() {
+    for (const session of this.sessions.values()) session.close()
+    this.sessions.clear()
+    this.host.close()
+  }
+}

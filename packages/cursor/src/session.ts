@@ -1,0 +1,319 @@
+import { randomUUID } from 'node:crypto'
+import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { Push } from '@tctony/acp-core/push'
+import { Account, configurePermissions } from './account'
+import { chunk, input, tool, userUpdates } from './content'
+import { Host, HostError, type Wire } from './host'
+import { Models } from './models'
+
+type Pending = { turnId?: string; finish: (response: Response) => void }
+const required = { result: { outcome: 'promptRequired' } }
+
+function usage(value?: Wire) {
+  if (value?.inputTokens == null || value.outputTokens == null) return {}
+  const inputTokens = Number(value.inputTokens ?? 0)
+  const outputTokens = Number(value.outputTokens ?? 0)
+  const cachedReadTokens = Number(value.cacheReadTokens ?? 0)
+  const cachedWriteTokens = Number(value.cacheWriteTokens ?? 0)
+  const totalTokens = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens
+  return { usage: { totalTokens, inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens,
+    thoughtTokens: value.reasoningTokens == null ? undefined : Number(value.reasoningTokens) } }
+}
+
+export class Session {
+  private push: Push
+  private stream = new AbortController()
+  private running?: string
+  private own = new Set<string>()
+  private keyed = new Map<string, Promise<Response>>()
+  private local?: Pending
+  private sending?: Promise<void>
+  private cancelling?: string
+  private followUp?: (response: Response) => void
+  private context?: Wire
+  private turnUsage?: Wire
+  private plan = false
+  private title?: string
+  private textId = randomUUID()
+  private thoughtId = randomUUID()
+
+  constructor(readonly id: string, private cwd: string, private client: Connection,
+    readonly host: Host, readonly account: Account, private models: Models, private v2: boolean,
+    private pushEnabled: boolean,
+    private systemPrompt: string | undefined, private lost: () => void) {
+    this.push = new Push(client, id)
+  }
+
+  get setup() {
+    const configOptions = this.configOptions
+    if (this.v2) return { configOptions }
+    const availableModels = configOptions[0].options.map((o: Wire) => ({
+      name: o.name, modelId: o.value
+    }))
+    return { configOptions, models: { currentModelId: configOptions[0].currentValue,
+      availableModels } }
+  }
+
+  get configOptions(): Wire[] {
+    return this.models.configOptions(this.v2, this.plan)
+  }
+
+  async select(id: string, value: string) {
+    if (id === 'mode') {
+      if (!['agent', 'plan'].includes(value)) throw new HostError('Invalid mode', -32602)
+      this.plan = value === 'plan'
+    } else {
+      const next = this.models.select(id, value)
+      await this.host.call('SetSessionModel', {
+        sessionId: this.id, requestedModel: next.requested
+      })
+      this.models = next
+    }
+    const configOptions = this.configOptions
+    this.update({ sessionUpdate: 'config_option_update', configOptions })
+    return { result: { configOptions } }
+  }
+
+  update(update: Wire) {
+    void this.client.notify('session/update', { sessionId: this.id, update })
+  }
+
+  private emit(update: Wire) {
+    if (this.v2 || !this.pushEnabled || this.local?.turnId === this.running) this.update(update)
+    else if (this.running) this.push.append([update], true)
+    else this.update(update)
+  }
+
+  async open(meta: Wire, mode: 'resume' | 'new') {
+    const controller = this.stream = new AbortController()
+    const { signal } = controller
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    try {
+      const feed = this.host.watch('AttachSession', { sessionId: this.id }, signal)
+      const first = (await feed.next()).value
+      if (!first?.conversationState) throw new HostError('Missing agent-host checkpoint')
+      this.running = meta.runningTurnId
+      const through = mode === 'resume' ? Number(meta.lastEventId) : undefined
+      this.contextUpdate(first.conversationState)
+      this.metadata(meta)
+      void this.watchMetadata(signal).catch(() => {
+        if (!signal.aborted) console.error('cursor-acp: live session metadata unavailable')
+      })
+      const consume = async () => {
+        for await (const event of feed) {
+          if (signal.aborted) return
+          if (through && Number(event.eventId) <= through) continue
+          await this.sending?.catch(() => {})
+          if (signal.aborted) return
+          await this.event(event)
+        }
+      }
+      void consume().catch(() => {
+        if (!signal.aborted) this.lost()
+      })
+      if (this.v2) this.state()
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  private async watchMetadata(signal: AbortSignal) {
+    const params = { local: {}, workspacePathsFilter: [this.cwd], matchAnyWorkspaceRoot: true }
+    for await (const event of this.host.watch('WatchSessions', params, signal)) {
+      if (signal.aborted) return
+      const meta = event.updated?.session ?? event.added?.session
+      if (meta?.sessionId === this.id) this.metadata(meta)
+    }
+  }
+
+  private metadata(meta: Wire) {
+    if (meta.title && this.title !== meta.title) {
+      this.title = meta.title
+      this.update({ sessionUpdate: 'session_info_update', title: this.title })
+    }
+    if (!meta.requestedModel) return
+    const next = this.models.restore(meta.requestedModel)
+    if (JSON.stringify(next.requested) === JSON.stringify(this.models.requested)) return
+    this.models = next
+    this.update({ sessionUpdate: 'config_option_update', configOptions: this.configOptions })
+  }
+
+  private state(result?: Wire) {
+    this.update({ sessionUpdate: 'state_update', state: this.running ? 'running' : 'idle',
+      background: [], ...result })
+  }
+
+  private contextUpdate(state: Wire) {
+    const { usedTokens: used, maxTokens: size } = state.tokenDetails ?? {}
+    if (used == null || !size) return
+    if (this.context?.used === used && this.context?.size === size) return
+    this.context = { used, size }
+    this.update({ sessionUpdate: 'usage_update', used, size })
+  }
+
+  private async event(event: Wire) {
+    if (event.conversationState) this.contextUpdate(event.conversationState)
+    if (event.turnStarted) {
+      this.running = event.turnStarted.turnId
+      this.turnUsage = undefined
+      if (this.v2) this.state()
+      else if (this.pushEnabled && this.local?.turnId !== this.running) this.push.append([], true)
+    }
+    const delta = event.interactionUpdate
+    if (delta?.turnEnded && this.running) this.turnUsage = delta.turnEnded
+    if (delta) await this.delta(delta)
+    const end = event.turnSettled
+    if (!end || end.turnId !== this.running) return
+    const cancelled = end.outcome?.endsWith('_INTERRUPTED')
+    const failed = end.outcome?.endsWith('_FAILED')
+    const result = { stopReason: cancelled ? 'cancelled' : 'end_turn',
+      ...usage(end.usage ?? this.turnUsage) }
+    this.running = undefined
+    if (failed) console.error('cursor-acp: agent-host turn failed')
+    if (this.v2) {
+      if (failed) this.update(chunk('agent_message_chunk', 'agent-host turn failed'))
+      this.state(result)
+    } else if (this.local?.turnId === end.turnId) {
+      this.local?.finish(failed ? failure(-32000, 'agent-host turn failed') : { result })
+      this.local = undefined
+    } else {
+      this.push.append([], false)
+    }
+    this.cancelling = undefined
+    const followUp = this.followUp
+    this.followUp = undefined
+    if (followUp) setImmediate(() => followUp(required))
+    this.textId = randomUUID()
+    this.thoughtId = randomUUID()
+  }
+
+  private async delta(delta: Wire) {
+    const user = delta.userMessageAppended?.userMessage
+    if (user) {
+      const own = this.own.delete(user.messageId)
+      if (!own || this.v2) {
+        for (const update of await userUpdates(this.host, this.id, user)) this.emit(update)
+      }
+    }
+    if (delta.textDelta?.text) {
+      this.emit(chunk('agent_message_chunk', delta.textDelta.text, this.textId))
+    }
+    if (delta.thinkingDelta?.text) {
+      this.emit(chunk('agent_thought_chunk', delta.thinkingDelta.text, this.thoughtId))
+    }
+    if (delta.thinkingCompleted) this.thoughtId = randomUUID()
+    if (delta.stepCompleted) this.textId = randomUUID()
+    if (delta.toolCallStarted) this.emit(tool(delta.toolCallStarted, false, this.v2))
+    const done = delta.toolCallCompleted
+    if (done) {
+      this.emit(tool(done, true, this.v2))
+      const todos = done.toolCall?.updateTodosToolCall?.args?.todos
+      if (todos) this.emit({ sessionUpdate: 'plan', entries: todos.map((todo: Wire) => ({
+        content: todo.content, priority: 'medium',
+        status: /completed/i.test(todo.status) ? 'completed'
+          : /progress/i.test(todo.status) ? 'in_progress' : 'pending'
+      })) })
+    }
+    const progress = delta.toolCallDelta
+    const shell = progress?.toolCallDelta?.shellToolCallDelta
+    const text = shell?.stdout?.content || shell?.stderr?.content
+    if (text) this.emit({ sessionUpdate: 'tool_call_update', toolCallId: progress.callId,
+      content: [{ type: 'content', content: { type: 'text', text } }] })
+  }
+
+  prompt(params: Wire, steer: boolean) {
+    const key = this.v2 && params.idempotencyKey
+    if (!key) return this.submit(params.prompt, steer)
+    const prior = this.keyed.get(key)
+    if (prior) return prior
+    const result = this.submit(params.prompt, steer)
+    this.keyed.set(key, result)
+    void result.then(response => {
+      if ('error' in response) this.keyed.delete(key)
+    }, () => this.keyed.delete(key))
+    return result
+  }
+
+  private async submit(blocks: Wire[], steer: boolean): Promise<Response> {
+    const message = input(blocks, this.plan ? 3 : 1)
+    if (this.sending || (!steer && !this.v2 && (this.local || this.running))) {
+      return failure(-32000, 'Session busy')
+    }
+    if (steer && this.cancelling) {
+      if (this.followUp) return failure(-32000, 'Busy')
+      return new Promise(resolve => { this.followUp = resolve })
+    }
+    if (steer && !this.running) return required
+    if (this.cancelling) return failure(-32000, 'Cancelling')
+    const inject = steer || !!this.running
+    const { messageId } = message
+    const sessionId = this.id
+    let response: Response | Promise<Response> = { result: { messageId } }
+    const send = async () => {
+      const clientInstanceId = await this.account.authenticate()
+      const userContext = { userMessage: message }
+      const action = inject ? { injectContextAction: {
+        expectedRunId: this.running, injectionId: messageId, userContext
+      } } : { userMessageAction: userContext }
+      if (!inject) await configurePermissions(this.host, sessionId, clientInstanceId)
+      this.own.add(messageId)
+      const sent = await this.host.call('SendAction', {
+        sessionId, clientInstanceId, action, requestedModel: this.models.requested,
+        turnOptions: { clientSupportsInlineImages: true,
+          systemPromptSpec: this.systemPrompt ? { append: this.systemPrompt } : undefined }
+      })
+      if (this.stream.signal.aborted) throw new HostError('Session disconnected')
+      if (!sent.turnId) throw new HostError('Message not accepted')
+      if (steer) {
+        const delivery = sent.deliveredAs
+        if (delivery?.endsWith('_STEERED')) response = { result: { outcome: 'injected' } }
+        else if (delivery?.endsWith('_QUEUE')) response = { result: { outcome: 'startedNewTurn' } }
+        else throw new HostError('Unexpected steering delivery')
+      } else if (!this.v2) {
+        response = new Promise(finish => { this.local = { turnId: sent.turnId, finish } })
+      }
+    }
+    try {
+      this.sending = send()
+      await this.sending
+    } catch (error) {
+      this.own.delete(messageId)
+      throw error
+    } finally {
+      this.sending = undefined
+    }
+    return response
+  }
+
+  async cancel() {
+    await this.sending
+    const turnId = this.running ?? this.local?.turnId
+    if (!turnId || this.cancelling) return
+    this.cancelling = turnId
+    try {
+      const result = await this.host.call('InterruptTurn', {
+        sessionId: this.id, turnId, initiatedBy: 1
+      })
+      if (!result.interrupted && this.cancelling === turnId) {
+        throw new HostError('Turn was not interrupted')
+      }
+    } catch (error) {
+      this.cancelling = undefined
+      this.followUp?.(failure(-32000, 'Cancel failed'))
+      this.followUp = undefined
+      throw error
+    }
+  }
+
+  close() {
+    this.stream.abort()
+    this.push.close()
+    this.running = undefined
+    this.own.clear()
+    this.cancelling = undefined
+    this.local?.finish(failure(-32000, 'Session disconnected'))
+    this.local = undefined
+    this.followUp?.(failure(-32000, 'Session disconnected'))
+    this.followUp = undefined
+  }
+}
