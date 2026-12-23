@@ -71,7 +71,9 @@ try {
     if (action === 'restart') await daemon('start')
     if (action === 'stop') console.log('stopped ' + socket)
   } else {
-    throw new HostError('Usage: cursor-acp [--version | usage | status | daemon status|start|stop|restart]')
+    throw new HostError(
+      'Usage: cursor-acp [--version | usage | status | daemon status|start|stop|restart]'
+    )
   }
 } catch (error) {
   const reason = error instanceof HostError ? error.message : 'agent-host unavailable'

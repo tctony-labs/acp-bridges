@@ -169,7 +169,8 @@ test('restore uses temporary extra directories for skills and respects read-only
     ? { skills: [{ name: 'fix', skill: { description: 'Local' } }] }
     : { skills: ['fix', 'check'].map(name => ({ name, skill: { fullPath, description: name } })) }
   const resume = (options = params) => a.call('session/resume', options)
-  assert.equal((await resume({ ...params, additionalDirectories: ['relative'] })).error.code, -32602)
+  const invalid = await resume({ ...params, additionalDirectories: ['relative'] })
+  assert.equal(invalid.error.code, -32602)
   const result = await resume()
   assert.ok(result.result)
   const skills = result.result.availableCommands.filter(c => c.name.startsWith('$'))
