@@ -58,10 +58,10 @@ function config() {
 const args = process.argv.slice(2)
 if (args.length === 1 && args[0] === '--version') {
   console.log(version)
-} else if (args.length === 1 && args[0] === 'usage') {
+} else if (args.length === 1 && ['usage', 'status'].includes(args[0])) {
   await usage()
 } else if (args.length) {
-  console.error('Usage: codex-acp [usage | --version]')
+  console.error('Usage: codex-acp [usage | status | --version]')
   process.exitCode = 1
 } else {
   try {

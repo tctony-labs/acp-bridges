@@ -30,6 +30,8 @@ test('tarball installs alone and talks to the shared server outside the workspac
   const quota = await promisify(execFile)(bin, ['usage'], { cwd: prefix, env })
   assert.match(quota.stdout, /^### Quota\n/)
   assert.equal(quota.stderr, '')
+  const status = await promisify(execFile)(bin, ['status'], { cwd: prefix, env })
+  assert.deepEqual(status, quota)
   const a = client()
   const { sessionId } = await a.open()
   a.request(7, 'session/prompt', promptParams(sessionId, 'packed'))

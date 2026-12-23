@@ -18,6 +18,12 @@ test('standalone Codex tarball has its own bin and connects without the referenc
     tarball], { cwd: prefix, env: { HOME: prefix, PATH: process.env.PATH } })
   const bin = path.join(prefix, 'node_modules/.bin/codex-acp')
   assert.equal(execFileSync(bin, ['--version'], { encoding: 'utf8' }).trim(), version)
+  for (const command of ['usage', 'status']) {
+    const query = await fixture(t, { bin, args: [command] })
+    query.results['account/rateLimits/read'] = { rateLimits: { primary: { usedPercent: 25 } } }
+    assert.equal((await query.done)[0], 0, query.stderr())
+    assert.equal(query.stdout(), 'Limit: 75% left\n')
+  }
   const a = await fixture(t, { bin })
   const response = await a.request('initialize', initialize(1))
   assert.equal(response.result.agentInfo.name, '@tctony/codex-acp')
