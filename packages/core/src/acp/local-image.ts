@@ -34,3 +34,13 @@ export function localImageLink(block: Record<string, unknown>) {
     return 'Could not read local image link'
   }
 }
+
+export function inlineImage(mime: unknown, data: unknown) {
+  if (typeof mime !== 'string' || !/^image\/(png|jpe?g|gif|webp)$/i.test(mime)) return
+  if (typeof data !== 'string' || !data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return
+  // Buffer alone silently discards malformed input. Accept canonical and unpadded base64.
+  const encoded = Buffer.from(data, 'base64').toString('base64')
+  if (data !== encoded && data !== encoded.replace(/=+$/, '')) return
+  const mimeType = mime.toLowerCase().replace('image/jpg', 'image/jpeg')
+  return { type: 'image', mimeType, data: encoded }
+}
