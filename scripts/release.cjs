@@ -9,7 +9,7 @@ function readManifest(file) {
 }
 
 function release(tag, read = readManifest) {
-  const match = /^(agy|codex)-acp-v(\d+\.\d+\.\d+)(-[a-zA-Z0-9.-]+)?$/.exec(tag)
+  const match = /^(agy|codex|cursor)-acp-v(\d+\.\d+\.\d+)(-[a-zA-Z0-9.-]+)?$/.exec(tag)
   if (!match) throw new Error('Invalid ACP release tag: ' + tag)
 
   const adapter = match[1]
