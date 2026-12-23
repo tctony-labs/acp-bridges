@@ -592,6 +592,51 @@ test('declining a question reports it by ID and keeps the turn running', async t
   assert.ok(!a.backend.some(f => f.method === 'turn/interrupt'))
 })
 
+test('async choices link a free-text answer without adding another choice', async t => {
+  const a = await open(t)
+  const pending = a.request('session/prompt', prompt)
+  await a.wait(() => a.backend.some(f => f.method === 'turn/start'))
+  a.notify('turn/started', { turn })
+  const item = { ...question('q'), questions: [{ title: 'Q', options: ['A', 'B'] }] }
+  a.notify('item/completed', { item })
+  const form = await a.wait(() => next(a, 'elicitation/create')[0])
+  const fields = form.params.requestedSchema.properties
+  assert.deepEqual(fields.question_0.oneOf.map(o => o.const), ['A', 'B'])
+  assert.deepEqual(fields.question_0_note._meta._askUserQuestionCustomAnswer,
+    { questionId: 'question_0' })
+  a.send({ id: form.id, result: { action: 'accept', content: { question_0_note: 'C' } } })
+  const steer = await a.wait(() => a.backend.find(f => f.method === 'turn/steer'))
+  const body = steer.params.input[0].text.split('\n')[1]
+  assert.deepEqual(JSON.parse(body), JSON.parse(answer('q', 'C').content[0].text.split('\n')[1]))
+  a.notify('turn/completed', { turn: ended })
+  assert.equal((await pending).result.stopReason, 'end_turn')
+})
+
+test('required choices link the wire value and still accept legacy notes', async t => {
+  const a = await open(t)
+  const options = [{ label: 'A' }, { label: 'B' }]
+  const params = { threadId, turnId: turn.id, itemId: 'tool', isBlocking: true,
+    questions: [{ id: 'x', question: 'First?', options, isOther: true },
+      { id: 'y', question: 'Second?', options, isOther: false },
+      { id: 'z', question: 'Last?', options, isOther: true }] }
+  a.rpc({ id: 79, method: 'item/tool/requestUserInput', params })
+  const form = await a.wait(() => next(a, 'elicitation/create')[0])
+  const { properties, required } = form.params.requestedSchema
+  assert.deepEqual(required, ['x', 'y', 'z'])
+  assert.equal(properties.y_note, undefined)
+  const marker = properties.x_note._meta._askUserQuestionCustomAnswer
+  assert.deepEqual(marker, { questionId: 'x', optionValue: 'None of the above' })
+  assert.equal(properties.x.oneOf.at(-1).const, marker.optionValue)
+  const content = { x: marker.optionValue, x_note: 'C', y: 'B', z: 'A', z_note: 'note' }
+  a.send({ id: form.id, result: { action: 'accept', content } })
+  const reply = await a.wait(() => a.backend.find(f => f.id === 79 && !f.method))
+  assert.deepEqual(reply.result.answers, {
+    x: { answers: ['None of the above', 'user_note: C'] },
+    y: { answers: ['B'] },
+    z: { answers: ['A', 'user_note: note'] }
+  })
+})
+
 test('declining blocking input returns an explicit answer for each question', async t => {
   const a = await open(t)
   const params = { threadId, turnId: turn.id, itemId: 'tool', isBlocking: true,

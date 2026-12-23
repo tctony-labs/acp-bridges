@@ -43,6 +43,12 @@ If you steer a message in Agent Shell while cancellation is in progress, the ada
 
 The adapter uses the shared server’s configuration. Process-level overrides, custom gateway changes and per-client MCP server configurations are unsupported.
 
+## Custom answers
+
+When a question allows free text, the adapter links its `<id>_note` field to the choice field with `_meta._askUserQuestionCustomAnswer.questionId`. For asynchronous questions, a custom answer needs only the text field. Blocking questions require a choice too, so the marker includes the enum value to send in `optionValue`. Editors can present both fields as a single “Other” option.
+
+The adapter still accepts a selected option with a note from older clients. See the [shared form convention](../../FEATURES.md#自填答案) for an example.
+
 ## Network approvals and unsupported requests
 
 The editor receives a permission prompt only when Codex requests approval. A command approval shows the protocol and host when Codex supplies them, along with the command or reason. You can allow a command for the session only if Codex offers that choice. The adapter does not apply persistent network policy amendments.

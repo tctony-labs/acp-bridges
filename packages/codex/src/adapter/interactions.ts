@@ -39,11 +39,18 @@ function schema(questions: Wire[], required: boolean) {
       oneOf: options?.length ? options : undefined
     }
     if (q.isOther && options?.length) {
-      options.push({ const: 'None of the above', title: 'None of the above',
-        description: 'Provide a different answer in the note field.' })
+      // Only blocking forms require an enum value alongside a write-in answer.
+      const optionValue = required ? 'None of the above' : undefined
+      if (optionValue) {
+        options.push({ const: optionValue, title: optionValue,
+          description: 'Provide a different answer in the note field.' })
+      }
       properties[q.id + '_note'] = {
         type: 'string', title: 'Additional answer or note',
-        _meta: { codex: { questionId: q.id, role: 'user_note', isSecret: q.isSecret } }
+        _meta: {
+          _askUserQuestionCustomAnswer: { questionId: q.id, optionValue },
+          codex: { questionId: q.id, role: 'user_note', isSecret: q.isSecret }
+        }
       }
     }
   }
