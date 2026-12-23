@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { inlineImage, localImageLink } from '@tctony/acp-core/local-image'
 import { Host, HostError, type Wire } from './host'
 
-export function input(blocks: Wire[], mode: number) {
+export function input(blocks: Wire[], mode: number, messageId: string = randomUUID()) {
   if (!Array.isArray(blocks)) throw new HostError('Invalid prompt', -32602)
   let text = ''
   const selectedImages = []
@@ -25,7 +25,7 @@ export function input(blocks: Wire[], mode: number) {
   }
   if (!text.trim() && !selectedImages.length) throw new HostError('Empty prompt', -32602)
   const selectedContext: Wire = { selectedImages }
-  return { messageId: randomUUID(), mode, text, selectedContext }
+  return { messageId, mode, text, selectedContext }
 }
 
 export function chunk(sessionUpdate: string, text: string, messageId?: string) {

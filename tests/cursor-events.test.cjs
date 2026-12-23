@@ -182,3 +182,36 @@ test('reconnect restores pending forms and rejects unknown choices', async t => 
   await a.wait(() => f.requests('RespondToInteraction').length)
   assert.equal(f.requests('RespondToInteraction')[0].params.interactionId, 'new')
 })
+
+test('v2 retries reuse admitted message IDs across clients and restarts', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  const { sessionId } = a
+  const open = async () => {
+    const client = f.client()
+    await client.init(2)
+    await client.call('session/resume', { sessionId, cwd: f.home })
+    return client
+  }
+  const b = await open()
+  const send = (client, idempotencyKey) => client.call('session/prompt', {
+    ...prompt(sessionId, 'same text'), idempotencyKey
+  })
+  assert.equal((await send(a, {})).error?.code, -32602)
+  assert.equal(f.requests('SendAction').length, 0)
+  const { result } = await send(a, 'key-one')
+  const { messageId } = result
+  assert.equal(f.requests('SendAction')[0].params.action.userMessageAction.userMessage.messageId,
+    messageId)
+  assert.ok(!messageId.includes('key-one'))
+  await b.wait(() => b.updates().some(u => u.messageId === messageId))
+  assert.deepEqual((await send(b, 'key-one')).result, result)
+  f.settle()
+  f.sessions.get(sessionId).runningTurnId = undefined
+  f.handlers.AttachSession = () => ({ conversationState: { recentUserMessageIds: [messageId] } })
+  const c = await open()
+  assert.deepEqual((await send(c, 'key-one')).result, result)
+  assert.equal(f.requests('SendAction').length, 1)
+  assert.notEqual((await send(c, 'key-two')).result.messageId, messageId)
+  assert.equal(f.requests('SendAction').length, 2)
+})

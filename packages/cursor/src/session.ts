@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import { Account, configurePermissions } from './account'
@@ -108,7 +108,10 @@ export class Session {
       if (!sameTurn) this.turnUsage = undefined
       if (mode === 'load' || mode === 'recover') {
         const skip = mode === 'recover' ? this.seen : undefined
-        for (const record of await history(this.host, this.id, this.v2, skip)) this.update(record)
+        for (const record of await history(this.host, this.id, this.v2, skip)) {
+          if (record.sessionUpdate === 'user_message_chunk') this.remember(record.messageId)
+          this.update(record)
+        }
         if (this.v2 && mode === 'load') this.update({ sessionUpdate: 'replay_complete' })
       }
       this.contextUpdate(first.conversationState)
@@ -175,7 +178,14 @@ export class Session {
       background: [], ...result })
   }
 
+  private remember(messageId?: string) {
+    if (this.v2 && messageId?.startsWith('acp-prompt-v1:') && !this.keyed.has(messageId)) {
+      this.keyed.set(messageId, Promise.resolve({ result: { messageId } }))
+    }
+  }
+
   private contextUpdate(state: Wire) {
+    for (const id of state.recentUserMessageIds ?? []) this.remember(id)
     for (const id of state.turns ?? []) this.seen.add(id)
     const { usedTokens: used, maxTokens: size } = state.tokenDetails ?? {}
     if (used == null || !size) return
@@ -223,6 +233,7 @@ export class Session {
   private async delta(delta: Wire) {
     const user = delta.userMessageAppended?.userMessage
     if (user) {
+      this.remember(user.messageId)
       const own = this.own.delete(user.messageId)
       if (!own || this.v2) {
         for (const update of await userUpdates(this.host, this.id, user)) this.emit(update)
@@ -255,20 +266,23 @@ export class Session {
   }
 
   prompt(params: Wire, steer: boolean) {
-    const key = this.v2 && params.idempotencyKey
-    if (!key) return this.submit(params.prompt, steer)
-    const prior = this.keyed.get(key)
+    const key = params.idempotencyKey
+    if (!this.v2 || key == null) return this.submit(params.prompt, steer)
+    if (typeof key !== 'string') return Promise.resolve(failure(-32602, 'Invalid idempotency key'))
+    const digest = createHash('sha256').update(JSON.stringify([this.id, key])).digest('hex')
+    const messageId = (steer ? 'acp-steer-v1:' : 'acp-prompt-v1:') + digest
+    const prior = this.keyed.get(messageId)
     if (prior) return prior
-    const result = this.submit(params.prompt, steer)
-    this.keyed.set(key, result)
+    const result = this.submit(params.prompt, steer, messageId)
+    this.keyed.set(messageId, result)
     void result.then(response => {
-      if ('error' in response) this.keyed.delete(key)
-    }, () => this.keyed.delete(key))
+      if ('error' in response) this.keyed.delete(messageId)
+    }, () => this.keyed.delete(messageId))
     return result
   }
 
-  private async submit(blocks: Wire[], steer: boolean): Promise<Response> {
-    const message = input(blocks, this.plan ? 3 : 1)
+  private async submit(blocks: Wire[], steer: boolean, id?: string): Promise<Response> {
+    const message = input(blocks, this.plan ? 3 : 1, id)
     if (this.sending || (!steer && !this.v2 && (this.local || this.running))) {
       return failure(-32000, 'Session busy')
     }
