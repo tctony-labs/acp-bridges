@@ -41,6 +41,7 @@
 | P0 | 复用或启动共享服务 | app-server | Shared Server | 专用 Grok leader 和 agent-host，按需启动 | 已运行时复用，冷启动遵守服务设置，失败时向客户端报告原因 |
 | P0 | 终端和编辑器共用同一服务 | app-server | Shared Server | 终端通过 `--leader --leader-socket` 接入与 ACP 相同的 agent-host | 分别先启动终端和编辑器，检查连接到同一进程并同步会话 |
 | P1 | 管理共享服务生命周期 | 未实现独立管理命令 | 未实现独立管理命令 | `cursor-acp daemon status/start/stop/restart` | 查询不启动，重复启动复用，运行中拒绝停机，重启后核对 PID |
+| P1 | 关闭前台窗口后保持手机远控 | 未实现独立管理命令 | 未实现独立管理命令 | `cursor-acp remote status/start/stop/restart`，沿用官方配对 | 关闭 ACP 后仍持有隧道，停机保留配对，暂停后不自启，不接管外部窗口 |
 | P0 | 复用登录并按需认证 | API Key、ChatGPT、设备码 | 复用已有 Google 登录 | 读取已有 Cursor 登录并通过 `UpdateDaemonAuth` 登记 | 有效登录不弹窗，认证失败不泄露凭据 |
 | P2 | 查询账号状态与退出登录 | ACP 状态查询、变更通知和退出 | 未实现，**不处理** | 查询本地登录状态，退出交给官方 CLI | 登录和退出后客户端状态同步，关闭会话不退出账号 |
 | P0 | 登录过期后恢复请求 | 建立会话时可按配置登录 | 依赖共享服务 | 提示官方登录后重试，执行中的任务不重发 | 已开始执行的回合不自动重发，登录取消或超时能结束等待 |
@@ -49,6 +50,10 @@
 Codex 0.179.0 的 app-server 重启行为已用真实服务和本地模拟模型验证。已保存的对话可沿用原 ID 继续，重启打断的任务不会自动重发。未发送过消息的空会话没有保存记录，服务重启后需要新建。断线期间的消息去重和待处理交互已用模拟服务验证。
 
 Cursor 在 macOS 的 Grok Build 2.0.25 [unified] 上进行了真实联调。两个终端入口同时启动后共用同一个 leader 和 agent-host，两个 TUI 都收到了 ACP 的改名。两个 ACP 客户端之间验证了追加文字和图片、取消、图文回放、问答多选和撤回、上下文用量、回合统计、重启恢复和官方 ACP 历史分叉。独立额度命令、会话内查询、技能列表、压缩和 MCP 列表也已实测。MCP 重连使用模拟服务验证。
+
+Cursor 远控通过后台官方 TUI 连接同一个 leader 和 agent-host。已在没有前台 `cs` 窗口时用已配对的 iPhone 实测，可以打开会话、发送消息并收到回复。`remote status` 仅反映本机隧道持锁状态。
+
+真实服务已验证远控暂停、恢复和单独重启。隔离环境用真实 leader 和模拟远控客户端验证服务重启。外部窗口占用、并发启动和失败处理使用模拟服务验证。
 
 在隔离的共享服务中还验证了首条文本自动命名、另一端提前改名、v2 跨进程重试、额外目录技能发现和失败命令的历史回放。不同工具的二进制结果格式及异常分支主要用模拟服务验证。
 
@@ -218,5 +223,5 @@ Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占�
 | --- | --- |
 | Codex | [协议与共享会话](tests/codex.test.cjs) · [断线恢复和模型切换](tests/codex-reconnect.test.cjs) · [图片和内嵌资源（模拟服务）](tests/codex-images.test.cjs) · [命令](tests/codex-commands.test.cjs) · [事件与用量](tests/codex-events.test.cjs) · [额度与重置时间](tests/codex-usage.test.cjs) · [标题](tests/codex-title.test.cjs) · [联网审批](tests/codex-approvals.test.cjs) |
 | Antigravity | [会话与配置](tests/agy.test.cjs) · [只读查询与改名](tests/agy-session.test.cjs) · [v2 状态、回放与重试](tests/agy-v2.test.cjs) · [模型恢复、技能、压缩和 MCP](tests/agy-commands.test.cjs) · [跨端交互](tests/shared.test.cjs) · [取消、追加消息和断线问答（模拟服务）](tests/agy-recovery.test.cjs) · [回合统计和额度](tests/agy-usage.test.cjs) · [图片](tests/agy-input.test.cjs) · [联网审批](tests/agy-interactions.test.cjs) |
-| Cursor | [服务与额度](tests/cursor-daemon.test.cjs) · [模型、权限和输入](tests/cursor.test.cjs) · [事件、追加与问答](tests/cursor-events.test.cjs) · [历史和重连](tests/cursor-history.test.cjs) · [命令](tests/cursor-commands.test.cjs) · [真实服务](scripts/cursor-smoke.cjs) |
+| Cursor | [服务与额度](tests/cursor-daemon.test.cjs) · [后台远控](tests/cursor-remote.test.cjs) · [模型、权限和输入](tests/cursor.test.cjs) · [事件、追加与问答](tests/cursor-events.test.cjs) · [历史和重连](tests/cursor-history.test.cjs) · [命令](tests/cursor-commands.test.cjs) · [真实服务](scripts/cursor-smoke.cjs) |
 | 独立安装 | [Codex](tests/codex-pack.test.cjs) · [Antigravity](tests/pack.test.cjs) · [Cursor](tests/cursor-pack.test.cjs) |

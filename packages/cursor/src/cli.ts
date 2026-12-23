@@ -5,6 +5,7 @@ import { version } from '../package.json'
 import { Account } from './account'
 import { Host, HostError, leaderPid, socket } from './host'
 import { Adapter } from './protocol'
+import { autoRemote, remote } from './remote'
 
 async function daemon(command: string) {
   const host = new Host(() => {})
@@ -17,17 +18,21 @@ async function daemon(command: string) {
       const state = info ? 'running (host ' + info.processPid +
         (pid ? ', leader ' + pid : '') + ')' : 'stopped'
       console.log(state + ' ' + socket)
+      const tunnel = command === 'start' ? await autoRemote() : await remote('status')
+      console.log('remote: ' + tunnel)
       return
     }
     const pid = leaderPid()
     if (!info) {
       if (pid) throw new HostError('Leader RPC unavailable. Could not verify shutdown')
+      await remote('detach')
       return
     }
     const result = await host.call('ShutdownDaemon', {
       onlyIfNoRunningWork: true, reason: 'cursor-acp ' + command
     })
     if (!result.shutdownScheduled) throw new HostError('agent-host refused shutdown')
+    await remote('detach')
     for (let i = 0; i < 100; i++) {
       await delay(100)
       // Grok exits its leader when the host shuts down. Never signal unrelated processes.
@@ -65,6 +70,9 @@ try {
     } finally {
       host.close()
     }
+  } else if (command === 'remote' && !rest.length &&
+      ['status', 'start', 'stop', 'restart'].includes(action)) {
+    console.log('remote: ' + await remote(action))
   } else if (command === 'daemon' && !rest.length &&
       ['status', 'start', 'stop', 'restart'].includes(action)) {
     await daemon(action)
@@ -72,7 +80,7 @@ try {
     if (action === 'stop') console.log('stopped ' + socket)
   } else {
     throw new HostError(
-      'Usage: cursor-acp [--version | usage | status | daemon status|start|stop|restart]'
+      'Usage: cursor-acp [--version | usage | status | (daemon|remote) status|start|stop|restart]'
     )
   }
 } catch (error) {

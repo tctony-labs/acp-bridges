@@ -33,17 +33,35 @@ flowchart LR
     Terminal[Cursor TUI] -->|cursor-acp.sock| Leader[Grok leader]
     Leader -->|管理| Host
     Terminal -->|会话 RPC| Host
+    Phone[已配对的手机] <-->|Remote Control| Remote[后台 Cursor TUI]
+    Remote -->|cursor-acp.sock| Leader
+    Remote -->|会话 RPC| Host
 ```
 
 控制 socket 默认为 `~/.grok/agent-host/cursor-acp.sock`，会话 RPC 使用相邻的 `cursor-acp.sock.daemon`。设置 `GROK_HOME` 后，两端应使用相同的目录。关闭编辑器只会断开订阅。要停止任务，请在任一已连接客户端主动取消。
 
 | 命令 | 行为 |
 | --- | --- |
-| `cursor-acp daemon status` | 查询运行状态、PID 和 RPC 路径，不启动服务 |
-| `cursor-acp daemon start` | 启动或复用，等待 RPC 就绪 |
-| `cursor-acp daemon stop` | 向专用 socket 请求安全停机，有正在执行的工作时拒绝停机 |
+| `cursor-acp daemon status` | 查询运行状态、PID、RPC 路径和远控状态，不启动服务 |
+| `cursor-acp daemon start` | 启动或复用，等待 RPC 就绪，按已有设置启动远控 |
+| `cursor-acp daemon stop` | 有运行中的任务时拒绝停机。服务接受停机后关闭托管的远控客户端，保留配对和暂停设置 |
 | `cursor-acp daemon restart` | 安全停机成功后重新启动，已保存会话可恢复订阅 |
 | `cursor-acp usage`、`cursor-acp status` | 查询单个套餐周期的剩余比例、重置时间和服务返回的额外消费及限额，不创建会话 |
+
+### 后台远程控制
+
+首次在官方终端用 `/remote` 开通并配对设备。关闭这个终端后，运行 `cursor-acp remote start`。此后可关闭前台终端和编辑器。后台客户端使用 Python 3 标准库创建独立伪终端，在主目录运行官方 Cursor TUI，连接同一个 leader 和 agent-host。它不发送提示词，也不会代答交互请求。已在 macOS 的 Grok Build 2.0.25 上验证。
+
+| 命令 | 行为 |
+| --- | --- |
+| `cursor-acp remote status` | 只查本机状态和设备名。`managed` 表示后台客户端持有隧道锁，`external` 表示其他窗口持有。手机能否连通还取决于网络和登录状态 |
+| `cursor-acp remote start` | 必要时先启动共享服务，恢复已暂停的配对并启动隧道。已有窗口持有隧道时沿用该窗口 |
+| `cursor-acp remote stop` | 暂停远控，保留配对。下次启动服务或打开编辑器时仍保持暂停 |
+| `cursor-acp remote restart` | 重启托管的远控客户端，保留共享服务和会话。外部窗口持有隧道时，停止和重启都会被拒绝 |
+
+`daemon start`、`daemon restart` 和 ACP 连接共享服务时，会尝试恢复已开通且未暂停的远控。ACP 不等待隧道就绪。自动启动失败时仍可使用本地会话。若状态为 `external`，关闭持有隧道的窗口后可用 `remote start` 转入后台。若后台进程意外退出，可再次运行 `remote start`。
+
+Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-control.json` 和 `remote-control-paused.json` 保存启用或暂停的配对。暂停和恢复沿用 Grok 的文件锁和重命名方式，适配器不解析或复制配对内容。解除配对请使用官方 `/remote`。leader 的 `--relay-on-demand` 参数不控制手机远控。
 
 ### 会话标题
 

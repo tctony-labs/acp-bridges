@@ -1,5 +1,5 @@
 import { build } from 'esbuild'
-import { chmod } from 'node:fs/promises'
+import { chmod, copyFile } from 'node:fs/promises'
 
 // Bundled ws loads Node built-ins through CommonJS.
 const banner = ['#!/usr/bin/env node']
@@ -18,3 +18,6 @@ await build({
   outfile
 })
 await chmod(outfile, 0o755)
+if (process.env.npm_package_name === '@tctony/cursor-acp') {
+  await copyFile('src/remote.py', 'dist/remote.py')
+}

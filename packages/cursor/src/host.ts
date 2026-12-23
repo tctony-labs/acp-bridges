@@ -69,6 +69,15 @@ async function dial(socket: string) {
   return stream
 }
 
+export function grokEnvironment() {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!/^(?:CMUXD?|GHOSTTY)_/.test(key) && key !== 'INSIDE_EMACS') env[key] = value
+  }
+  env.GROK_AGENT_HOST_SESSION_TITLER = 'daemon'
+  return env
+}
+
 async function start(socket: string, signal: AbortSignal) {
   const dir = dirname(socket)
   mkdirSync(dir, { mode: 0o700, recursive: true })
@@ -79,17 +88,12 @@ async function start(socket: string, signal: AbortSignal) {
   }
 
   leaderPid()
-  const env: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!/^(?:CMUXD?|GHOSTTY)_/.test(key) && key !== 'INSIDE_EMACS') env[key] = value
-  }
-  env.GROK_AGENT_HOST_SESSION_TITLER = 'daemon'
   // Concurrent starters contend on Grok's own leader lock. All wait on the same RPC socket.
   const child = spawn('cursor-agent', [
     'agent', 'leader', '--no-exit-on-disconnect', '--relay-on-demand', '--leader-socket', leader
   ], {
     // Let the host own first-prompt titles and cancel generation on a manual rename.
-    env,
+    env: grokEnvironment(),
     detached: true, stdio: 'ignore', cwd: homedir()
   })
   let failed = false
@@ -120,7 +124,7 @@ export class Host {
   private opening?: Promise<Wire>
   private lifetime = new AbortController()
 
-  constructor(private disconnected: () => void) {}
+  constructor(private disconnected: () => void, private connected?: () => void) {}
 
   ready(launch = true) {
     return this.opening ??= this.open(launch).catch(error => {
@@ -146,9 +150,11 @@ export class Host {
       this.opening = undefined
       if (!this.lifetime.signal.aborted) this.disconnected()
     })
-    return this.call('GetDaemonInfo', {
+    const info = await this.call('GetDaemonInfo', {
       expectedApiSchemaRevision: '1', desiredLocalLoopEnabled: true
     })
+    if (launch) this.connected?.()
+    return info
   }
 
   private request(method: string, params: Wire, signal: AbortSignal, streaming: boolean) {

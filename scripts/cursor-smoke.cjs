@@ -6,7 +6,8 @@ const { client } = require('../tests/harness/cursor-client.cjs')
 
 test('real cursor-agent leader is reused across ACP processes', async t => {
   const bin = 'packages/cursor/dist/cli.js'
-  const status = () => execFileSync(bin, ['daemon', 'status'], { encoding: 'utf8' }).trim()
+  // The tunnel can finish connecting between opens. Compare only host and leader identity.
+  const status = () => execFileSync(bin, ['daemon', 'status'], { encoding: 'utf8' }).split('\n')[0]
   const cwd = process.cwd()
   const open = async label => {
     const start = Date.now()

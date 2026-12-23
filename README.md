@@ -37,6 +37,8 @@ Codex 适配器通过 Unix 套接字建立 WebSocket 连接，Antigravity 和 Cu
 
 将编辑器的 ACP 启动命令设为 `cursor-acp`。要在终端跟随同一个会话，先运行 `cursor-acp daemon start`，再用 `cursor-agent --leader --leader-socket "${GROK_HOME:-$HOME/.grok}/agent-host/cursor-acp.sock"` 选择同一个会话。首次启动需要加载登录和模型目录，后续窗口复用同一服务。详见 [Cursor 安装、命令和兼容性](packages/cursor/README.md)。
 
+需要手机远控时，在官方终端用 `/remote` 完成配对，关闭该窗口后运行 `cursor-acp remote start`。已配对且未暂停时，启动共享服务或连接 ACP 会自动尝试恢复[后台远控](packages/cursor/README.md#后台远程控制)。此功能需要 Python 3。
+
 共享服务收到首条文字后自动生成会话标题。运行 `cursor-acp usage` 或 `cursor-acp status` 可直接查看额度。
 
 ## 共享会话

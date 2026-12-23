@@ -37,6 +37,8 @@ Codex uses WebSocket over a Unix socket. Antigravity and Cursor use Connect RPC.
 
 Set the editor’s ACP command to `cursor-acp`. To follow the same session in a terminal, run `cursor-acp daemon start`, then select that session with `cursor-agent --leader --leader-socket "${GROK_HOME:-$HOME/.grok}/agent-host/cursor-acp.sock"`. The first session loads the existing login and model catalog. Subsequent windows reuse the service. See the [Cursor setup and command reference (Chinese)](packages/cursor/README.md).
 
+For phone access, pair your device with `/remote` in the official TUI, close that window, then run `cursor-acp remote start`. Starting the daemon or connecting via ACP attempts to restore [background Remote Control](packages/cursor/README.md#后台远程控制) for paired devices unless paused. This feature requires Python 3.
+
 The shared service generates a title from the first text prompt. Run `cursor-acp usage` or `cursor-acp status` to check your allowance without opening a session.
 
 ## Shared sessions

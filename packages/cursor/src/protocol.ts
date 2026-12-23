@@ -7,6 +7,7 @@ import { Account } from './account'
 import { history, preview } from './history'
 import { Host, HostError, type Wire } from './host'
 import { Models } from './models'
+import { autoRemote } from './remote'
 import { Session } from './session'
 
 const info = { name: '@tctony/cursor-acp', title: 'Cursor', version }
@@ -30,7 +31,7 @@ export class Adapter {
   private host = new Host(() => {
     this.account.clear()
     for (const session of this.sessions.values()) void this.recover(session)
-  })
+  }, () => { void autoRemote() })
   private account = new Account(this.host)
   private sessions = new Map<string, Session>()
   private loading = new Set<string>()

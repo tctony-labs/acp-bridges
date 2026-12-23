@@ -9,7 +9,7 @@
     "directory": "packages/cursor"
   },
   "bin": { "cursor-acp": "./dist/cli.js" },
-  "files": ["dist/cli.js"],
+  "files": ["dist/cli.js", "dist/remote.py"],
   "engines": { "node": ">=22.14.0" },
   "publishConfig": { "access": "public" },
   "scripts": {
