@@ -14,9 +14,9 @@ Configure your ACP client to launch `codex-acp` with no arguments. If another pa
 
 ## Check account quota
 
-Run `codex-acp usage` in a terminal to check the default provider without opening a conversation. In an existing session, use `/status` to check that session’s provider. Both show the percentage remaining in each window and the local reset time with its time zone when available.
+Run `codex-acp usage` or `codex-acp status` in a terminal to check the default provider without opening a conversation. In an existing session, use `/status` or `/usage` to check that session’s provider. Both show the percentage remaining in each window and the local reset time with its time zone when available.
 
-If the query fails, returns no usable limits or takes longer than five seconds, `codex-acp usage` writes a diagnostic to stderr, leaves stdout empty and exits with status 1.
+If the query fails, returns no usable limits or takes longer than five seconds, either terminal command writes a diagnostic to stderr, leaves stdout empty and exits with status 1.
 
 ## How it works
 

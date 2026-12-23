@@ -15,6 +15,8 @@ Start a task in the terminal, follow its progress in your editor, and answer a p
 
 Each adapter is a separate npm package with its own version. [Compare adapter features (in Chinese)](FEATURES.md) before choosing one.
 
+Both adapters support ACP v1 and v2. Send `/usage` or `/status` to check session settings, usage and quota. To check quota from a terminal, run `agy-acp usage` or `codex-acp usage`. Both accept `status` as an alias.
+
 ## How it works
 
 Each [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) client starts its own adapter process and communicates with it over standard input and output. The adapter connects directly to the agent’s official server, which owns the session and runs the task.
@@ -33,5 +35,5 @@ Codex uses WebSocket over a Unix socket. Antigravity uses Connect RPC. Neither a
 ## Shared sessions
 
 - **Follow the conversation.** Prompts from other clients appear alongside responses and tool activity. Your own messages appear only once.
-- **Disconnect and resume.** Closing your editor leaves the task running. Cancel the task explicitly to stop it.
+- **Disconnect and resume.** Disconnecting stdio leaves the task running. An explicit ACP v2 `session/close` in Antigravity cancels the session’s foreground work.
 - **Answer once.** Answering a question or resolving a permission request on one client dismisses that request on the others. Unrelated requests stay open.
