@@ -60,10 +60,15 @@ export function tool(event: Wire, done: boolean, v2: boolean) {
   const path = args.path ?? args.filePath
   const failed = result && Object.keys(result).some(key =>
     /failure|error|rejected|denied|timeout|notfound/i.test(key))
-  const output = result?.success ?? result?.failure
-  const text = [output?.stdout, output?.stderr, output?.content, output?.diffString,
-    output?.message].filter(t => typeof t === 'string' && t).join('\n')
-  const kind = name === 'shell' ? 'execute' : path ? (name === 'read' ? 'read' : 'edit') : 'other'
+  const output = result?.success ??
+    Object.values(result ?? {}).find((v): v is Wire => !!v && typeof v === 'object')
+  const text = [output?.stdout, output?.stderr, output?.interleavedOutput, output?.content,
+    output?.diffString, output?.message, output?.reason]
+    .filter(t => typeof t === 'string' && t).join('\n')
+  const kind = name === 'shell' ? 'execute'
+    : ['read', 'ls'].includes(name) ? 'read'
+    : ['grep', 'glob', 'semSearch', 'webSearch'].includes(name) ? 'search'
+    : path ? 'edit' : 'other'
   return {
     sessionUpdate: done || v2 ? 'tool_call_update' : 'tool_call',
     toolCallId: event.callId || call.toolCallId, kind,

@@ -234,3 +234,23 @@ test('local turns settle without turnStarted and cancel survives send errors', a
   assert.ok((await failed).error)
   assert.deepEqual((await cancel).result, {})
 })
+
+test('tool results preserve non-failure error text and read/search kinds', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  f.delta({ toolCallCompleted: { callId: 'ls1', toolCall: {
+    lsToolCall: { args: { path: '/tmp' }, result: { error: { message: 'missing dir' } } }
+  } } })
+  f.delta({ toolCallCompleted: { callId: 'grep1', toolCall: {
+    grepToolCall: { args: { path: '/tmp' }, result: { permissionDenied: { reason: 'blocked' } } }
+  } } })
+  await a.wait(() => a.updates().some(u => u.toolCallId === 'grep1'))
+  const ls = a.updates().find(u => u.toolCallId === 'ls1')
+  const grep = a.updates().find(u => u.toolCallId === 'grep1')
+  assert.equal(ls.kind, 'read')
+  assert.equal(ls.status, 'failed')
+  assert.equal(ls.content[0].content.text, 'missing dir')
+  assert.equal(grep.kind, 'search')
+  assert.equal(grep.status, 'failed')
+  assert.equal(grep.content[0].content.text, 'blocked')
+})
