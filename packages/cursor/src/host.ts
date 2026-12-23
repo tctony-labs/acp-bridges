@@ -74,6 +74,8 @@ async function start(socket: string, signal: AbortSignal) {
   const child = spawn('cursor-agent', [
     'agent', 'leader', '--no-exit-on-disconnect', '--relay-on-demand', '--leader-socket', leader
   ], {
+    // Let the host own first-prompt titles and cancel generation on a manual rename.
+    env: { ...process.env, GROK_AGENT_HOST_SESSION_TITLER: 'daemon' },
     detached: true, stdio: 'ignore', cwd: homedir()
   })
   let failed = false

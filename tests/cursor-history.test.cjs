@@ -130,3 +130,33 @@ test('rejoining the same running turn skips already displayed stream events', as
   assert.deepEqual(a.updates().filter(u => u.content).map(u => u.content.text),
     ['first', 'second'])
 })
+
+test('daemon-generated title reaches both clients once and survives reload', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  const b = f.client()
+  await b.init(2)
+  const params = { sessionId, cwd: f.home }
+  await b.call('session/resume', params)
+  const done = a.call('session/prompt', prompt(sessionId, 'first prompt'))
+  await a.wait(() => f.requests('SendAction').length)
+  f.settle()
+  await done
+  const session = f.sessions.get(sessionId)
+  session.title = 'Generated'
+  for (const type of ['added', 'updated']) {
+    f.event({ [type]: { session } }, undefined, 'WatchSessions')
+  }
+  for (const c of [a, b]) {
+    const titles = () => c.updates().filter(u => u.sessionUpdate === 'session_info_update')
+    await c.wait(() => titles().length)
+    assert.equal((await c.call('session/list', params)).result.sessions[0].title, 'Generated')
+    assert.deepEqual(titles().map(u => u.title), ['Generated'])
+  }
+  await b.call('session/close', { sessionId })
+  await b.call('session/resume', params)
+  assert.equal(b.updates().filter(u => u.title === 'Generated').length, 2)
+  assert.equal(f.requests('SetSessionTitle').length, 0)
+  assert.equal(f.requests('SendAction').length, 1)
+})

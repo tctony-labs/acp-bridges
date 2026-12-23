@@ -20,6 +20,7 @@ test('status is passive, cold launch uses one explicit leader and fails safely',
   const script = [
     '#!/bin/sh',
     'printf "%s\\n" "$@" > "$GROK_HOME/launch"',
+    'echo "$GROK_AGENT_HOST_SESSION_TITLER" >> "$GROK_HOME/launch"',
     'echo "private-error" >&2',
     'exit 1'
   ]
@@ -32,7 +33,8 @@ test('status is passive, cold launch uses one explicit leader and fails safely',
     return true
   })
   assert.deepEqual(readFileSync(marker, 'utf8').trim().split('\n'), [
-    'agent', 'leader', '--no-exit-on-disconnect', '--relay-on-demand', '--leader-socket', leader
+    'agent', 'leader', '--no-exit-on-disconnect', '--relay-on-demand', '--leader-socket', leader,
+    'daemon'
   ])
   rmSync(marker)
   mkdirSync(leader)
