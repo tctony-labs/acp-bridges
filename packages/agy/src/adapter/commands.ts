@@ -58,6 +58,10 @@ export class Commands {
     return commands
   }
 
+  get v2Commands() {
+    return this.available.map(command => ({ ...command, type: 'command', input: null }))
+  }
+
   listSkills() {
     const skills = this.available.filter(c => c.name.startsWith('$'))
     if (!skills.length) return 'No skills available.'

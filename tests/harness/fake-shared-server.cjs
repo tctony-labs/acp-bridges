@@ -598,7 +598,7 @@ function createFakeSharedServer(home, opts = {}) {
         case 'SendUserCascadeMessage': {
           const conv = conversations.get(body.cascadeId)
           if (!conv) return json(404, { code: 'not_found', message: 'Conversation not found' })
-          handlePrompt(conv, body)
+          if (!opts.holdInsertion) handlePrompt(conv, body)
           return json(200, {})
         }
         case 'CancelCascadeInvocation': {
