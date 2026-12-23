@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@tctony/acp-core": "workspace:*",
+    "@bufbuild/protobuf": "2.17.0",
     "smol-toml": "1.9.1"
   }
 }

@@ -1,0 +1,132 @@
+const assert = require('node:assert/strict')
+const { test } = require('node:test')
+const { fixture, prompt } = require('./harness/cursor.cjs')
+
+// Minimal length-delimited protobuf fields for the locally persisted messages.
+function field(id, bytes) {
+  const value = Buffer.from(bytes)
+  const tag = id * 8 + 2
+  const prefix = tag < 128 ? [tag] : [tag % 128 + 128, tag >> 7]
+  assert.ok(value.length < 128)
+  return Buffer.concat([Buffer.from([...prefix, value.length]), value])
+}
+const key = s => Buffer.from(s).toString('base64')
+
+function page(id) {
+  const image = Buffer.concat([field(1, 'png'), field(7, 'image/png')])
+  const user = Buffer.concat([field(1, 'prompt ' + id), field(2, 'u' + id),
+    field(3, field(1, image))])
+  const call = Buffer.concat([field(1, field(1, 'ls')), field(2, field(1, field(5, 'file')))])
+  const tool = field(2, Buffer.concat([field(1, call), field(57, 'call')]))
+  const turn = field(1, Buffer.concat([field(1, 'user'), field(2, 'thought'),
+    field(2, 'shell'), field(2, 'text')]))
+  const blobs = { [id]: turn, user, shell: tool, thought: field(3, field(1, 'think')),
+    text: field(1, field(1, 'answer ' + id)) }
+  return { turns: [{ turnBlobId: key(id) }], blobs: Object.entries(blobs).map(([name, data]) =>
+    ({ blobId: key(name), data: data.toString('base64') })) }
+}
+
+test('load and read across pages, restore image blobs, fork with a separate history', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const cwd = f.home
+  const sessionId = a.sessionId
+  assert.ok(a.init.result.agentCapabilities.sessionCapabilities.fork)
+  f.handlers.GetSessionBlobs = () => ({ blobs: [{ blobId: key('png'), data: key('bytes') }] })
+  f.handlers.ListSessionTurns = ({ before }) => ({
+    page: before ? page('one') : { ...page('two'), nextCursor: key('cursor') }
+  })
+  const read = await a.call('_session/read', { sessionId })
+  assert.equal(f.requests('AttachSession').length, 1)
+  const records = read.result.updates
+  assert.equal(records[0].content.text, 'prompt one')
+  assert.equal(records[1].content.data, key('bytes'))
+  assert.equal(records[2].sessionUpdate, 'agent_thought_chunk')
+  assert.equal(records[3].title, 'ls')
+  assert.equal(records[3].content[0].content.text, 'file')
+  assert.equal(records.at(-1).content.text, 'answer two')
+  assert.ok((await a.call('session/load', { sessionId, cwd })).result)
+  assert.ok(a.updates().some(u => u.content?.data === key('bytes')))
+  f.handlers.ForkSession = ({ forkSessionId, workspace }) => {
+    f.sessions.set(forkSessionId, { sessionId: forkSessionId, workspace })
+    return {}
+  }
+  const fork = await a.call('session/fork', { sessionId, cwd })
+  assert.ok(fork.result.sessionId && fork.result.sessionId !== sessionId)
+  assert.equal(f.requests('ForkSession')[0].params.sessionId, sessionId)
+  const branch = { sessionId: fork.result.sessionId }
+  await a.call('session/set_title', { ...branch, title: 'branch' })
+  assert.equal(f.sessions.get(sessionId).title, undefined)
+  await a.call('session/delete', branch)
+  await a.call('_session/unarchive', branch)
+  assert.deepEqual(f.requests('SetSessionArchived').map(r => r.params.archived), [true, false])
+  assert.equal(f.requests('SendAction').length, 0)
+})
+
+test('reconnect only replays unseen turns and does not resubmit a running prompt', async t => {
+  const f = await fixture(t)
+  let turns = [key('one')]
+  f.handlers.AttachSession = () => ({ eventId: '2', conversationState: { turns } })
+  f.handlers.ListSessionTurns = ({ before }) => ({
+    page: before ? page('one') : { ...page('two'), nextCursor: key('before') }
+  })
+  const a = await f.open()
+  const { sessionId } = a
+  const pending = a.call('session/prompt', prompt(sessionId, 'go'))
+  await a.wait(() => f.requests('SendAction').length)
+  turns = [...turns, key('two')]
+  f.sessions.get(sessionId).runningTurnId = undefined
+  f.disconnect()
+  assert.ok((await pending).error)
+  await a.wait(() => a.stderr().includes('session restored'))
+  const text = a.updates().map(u => u.content?.text).filter(Boolean)
+  assert.ok(!text.includes('answer one'))
+  assert.equal(text.filter(t => t === 'answer two').length, 1)
+  assert.equal(f.requests('SendAction').length, 1)
+  assert.equal(f.requests('UpdateDaemonAuth').length, 2)
+  f.event({ turnStarted: { turnId: 'other' } })
+  f.delta({ textDelta: { text: 'new event' } })
+  await a.wait(() => a.updates().some(u => u.content?.text === 'new event'))
+})
+
+test('v2 resume with replayFrom and v1 list pagination', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  f.handlers.ListSessionTurns = () => ({ page: page('one') })
+  const b = f.client()
+  await b.init(2)
+  await b.call('session/resume', { cwd: f.home, sessionId, replayFrom: { type: 'start' } })
+  assert.ok(b.updates().some(u => u.sessionUpdate === 'replay_complete'))
+  assert.ok(b.updates().some(u => u.sessionUpdate === 'tool_call_update'))
+  const base = f.sessions.get(sessionId)
+  const first = Array.from({ length: 100 }, (_, i) => ({
+    ...base, sessionId: 's' + i, title: 'row'
+  }))
+  f.handlers.ListSessions = p => ({ sessions: p.updatedBeforeSessionId ? [base] : first })
+  const list = await a.call('session/list', { cwd: f.home })
+  const next = await a.call('session/list', { cwd: f.home, cursor: list.result.nextCursor })
+  assert.equal(f.requests('ListSessions').at(-1).params.updatedBeforeSessionId, 's99')
+  assert.equal(next.result.sessions[0].title, 'prompt one')
+})
+
+test('rejoining the same running turn skips already displayed stream events', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  f.sessions.get(sessionId).runningTurnId = 'active'
+  f.event({ eventId: '2', turnStarted: { turnId: 'active' } })
+  const message = (eventId, text) =>
+    f.event({ eventId, interactionUpdate: { textDelta: { text } } })
+  message('3', 'first')
+  await a.wait(() => a.updates().some(u => u.content?.text === 'first'))
+  f.disconnect()
+  await a.wait(() => a.stderr().includes('session restored'))
+  f.event({ eventId: '2', turnStarted: { turnId: 'active' } })
+  message('3', 'first')
+  message('4', 'second')
+  f.settle('active')
+  await a.wait(() => a.updates().some(u => u.sessionUpdate === 'session_push_end'))
+  assert.deepEqual(a.updates().filter(u => u.content).map(u => u.content.text),
+    ['first', 'second'])
+})

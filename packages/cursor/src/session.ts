@@ -3,6 +3,7 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import { Account, configurePermissions } from './account'
 import { chunk, input, tool, userUpdates } from './content'
+import { history } from './history'
 import { Host, HostError, type Wire } from './host'
 import { Models } from './models'
 
@@ -34,6 +35,8 @@ export class Session {
   private turnUsage?: Wire
   private plan = false
   private title?: string
+  private lastEvent?: { turn: string; id: number }
+  private seen = new Set<string>()
   private textId = randomUUID()
   private thoughtId = randomUUID()
 
@@ -84,7 +87,7 @@ export class Session {
     else this.update(update)
   }
 
-  async open(meta: Wire, mode: 'resume' | 'new') {
+  async open(meta: Wire, mode: 'load' | 'resume' | 'new' | 'recover') {
     const controller = this.stream = new AbortController()
     const { signal } = controller
     const timeout = setTimeout(() => controller.abort(), 15000)
@@ -93,7 +96,15 @@ export class Session {
       const first = (await feed.next()).value
       if (!first?.conversationState) throw new HostError('Missing agent-host checkpoint')
       this.running = meta.runningTurnId
-      const through = mode === 'resume' ? Number(meta.lastEventId) : undefined
+      const sameTurn = this.running && this.running === this.lastEvent?.turn
+      const through = mode === 'resume' ? Number(meta.lastEventId)
+        : mode === 'recover' && sameTurn ? this.lastEvent?.id : undefined
+      if (!sameTurn) this.turnUsage = undefined
+      if (mode === 'load' || mode === 'recover') {
+        const skip = mode === 'recover' ? this.seen : undefined
+        for (const record of await history(this.host, this.id, this.v2, skip)) this.update(record)
+        if (this.v2 && mode === 'load') this.update({ sessionUpdate: 'replay_complete' })
+      }
       this.contextUpdate(first.conversationState)
       this.metadata(meta)
       void this.watchMetadata(signal).catch(() => {
@@ -106,6 +117,9 @@ export class Session {
           await this.sending?.catch(() => {})
           if (signal.aborted) return
           await this.event(event)
+          if (this.running && event.eventId) {
+            this.lastEvent = { turn: this.running, id: Number(event.eventId) }
+          }
         }
       }
       void consume().catch(() => {
@@ -144,6 +158,7 @@ export class Session {
   }
 
   private contextUpdate(state: Wire) {
+    for (const id of state.turns ?? []) this.seen.add(id)
     const { usedTokens: used, maxTokens: size } = state.tokenDetails ?? {}
     if (used == null || !size) return
     if (this.context?.used === used && this.context?.size === size) return

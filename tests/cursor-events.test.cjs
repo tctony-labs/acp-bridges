@@ -71,7 +71,7 @@ test('rejected steering or cancellation never resends, disconnect leaves work al
   assert.equal(f.requests('ShutdownDaemon').length, 0)
 })
 
-test('busy push retries preserve turn boundaries and late results do not reopen a turn', async t => {
+test('Busy keeps turns separate and late results do not reopen a turn', async t => {
   const f = await fixture(t)
   const a = await f.open()
   const pushes = () => a.frames.filter(m => m.method === 'session/push')

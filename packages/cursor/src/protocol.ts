@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { version } from '../package.json'
 import { Account } from './account'
+import { history, preview } from './history'
 import { Host, HostError, type Wire } from './host'
 import { Models } from './models'
 import { Session } from './session'
@@ -26,12 +28,13 @@ export class Adapter {
   private push = false
   private host = new Host(() => {
     this.account.clear()
-    for (const session of this.sessions.values()) session.close()
-    this.sessions.clear()
+    for (const session of this.sessions.values()) void this.recover(session)
   })
   private account = new Account(this.host)
   private sessions = new Map<string, Session>()
   private loading = new Set<string>()
+  private recovering = new Set<Session>()
+  private lifetime = new AbortController()
 
   constructor(private client: Connection) {}
 
@@ -44,7 +47,7 @@ export class Adapter {
       delete: {}, additionalDirectories: {}, fork: {}, options: {}, title: {}, systemPrompt: {}
     }
     const auth = { name: 'Use existing Cursor login' }
-    const common = { _meta: { steering: { supported: true } } }
+    const common = { _meta: { steering: { supported: true }, sessionRead: { supported: true } } }
     return { result: this.v2 ? {
       ...common, protocolVersion: 2, info,
       authMethods: [{ ...auth, type: 'agent', methodId: 'cursor_login' }],
@@ -54,7 +57,7 @@ export class Adapter {
       ...common, protocolVersion: 1, agentInfo: info,
       authMethods: [{ ...auth, id: 'cursor_login' }],
       agentCapabilities: {
-        auth: { status: {} },
+        auth: { status: {} }, loadSession: true,
         promptCapabilities: { embeddedContext: true, image: true },
         sessionCapabilities: { ...session, list: {}, close: {}, resume: {} }
       }
@@ -79,7 +82,7 @@ export class Adapter {
       s.workspace?.workspacePaths?.some((path: string) => resolve(path) === resolve(cwd)))
     const entries = await Promise.all(rows.map(async (s: Wire) => ({
       sessionId: s.sessionId, cwd: s.workspace?.workspacePaths?.[0] ?? cwd ?? '',
-      title: s.title,
+      title: s.title || await preview(host, s.sessionId).catch(() => undefined),
       updatedAt: s.updatedAt
     })))
     return { result: { nextCursor, sessions: entries } }
@@ -127,9 +130,10 @@ export class Adapter {
       const models = new Models(catalog, meta.requestedModel ?? meta)
       const session = new Session(id, meta.workspace?.workspacePaths?.[0] ?? cwd,
         this.client, host, account, models, this.v2, this.push, append,
-        () => { session.close(); this.sessions.delete(id) })
+        () => { void this.recover(session) })
+      const replay = method === 'session/load' || params.replayFrom?.type === 'start'
       try {
-        await session.open(meta, create ? 'new' : 'resume')
+        await session.open(meta, replay ? 'load' : create ? 'new' : 'resume')
       } catch (error) {
         session.close()
         throw error
@@ -140,6 +144,38 @@ export class Adapter {
     } finally {
       this.loading.delete(id)
     }
+  }
+
+  private async recover(session: Session) {
+    const id = session.id
+    if (this.recovering.has(session) || this.sessions.get(id) !== session) return
+    this.recovering.add(session)
+    session.close()
+    console.error('cursor-acp: disconnected, restoring session')
+    const signal = this.lifetime.signal
+    let backoff = 200
+    while (this.sessions.get(id) === session) {
+      await delay(backoff, undefined, { signal }).catch(() => {})
+      if (this.sessions.get(id) !== session) break
+      try {
+        await session.host.ready(false)
+        await session.account.authenticate()
+        const meta = await metadata(session.host, id)
+        if (!meta) {
+          this.sessions.delete(id)
+          console.error('cursor-acp: no saved session. Open a new session.')
+          break
+        }
+        if (this.sessions.get(id) !== session) break
+        await session.open(meta, 'recover')
+        console.error('cursor-acp: session restored')
+        break
+      } catch {
+        backoff = Math.min(backoff * 2, 5000)
+        session.close()
+      }
+    }
+    this.recovering.delete(session)
   }
 
   async call(method: string, params: Wire): Promise<Response> {
@@ -172,13 +208,17 @@ export class Adapter {
         session?.close()
         return { result: {} }
       }
-      if (['session/resume', 'session/fork'].includes(method)) {
+      if (session && this.recovering.has(session)) return failure(-32000, 'Reconnecting')
+      if (['session/load', 'session/resume', 'session/fork'].includes(method)) {
         return await this.setup(method, params)
       }
       if (['session/set_title', '_session/rename', 'session/delete', '_session/archive',
-        '_session/unarchive'].includes(method)) {
+        '_session/unarchive', '_session/read'].includes(method)) {
         const { host } = this
         await host.ready()
+        if (method === '_session/read') {
+          return { result: { sessionId, updates: await history(host, sessionId, this.v2) } }
+        }
         if (method === 'session/set_title' || method === '_session/rename') {
           const title = params.title ?? params.name
           if (typeof title !== 'string' || !title.trim()) return invalid()
@@ -208,6 +248,7 @@ export class Adapter {
   }
 
   close() {
+    this.lifetime.abort()
     for (const session of this.sessions.values()) session.close()
     this.sessions.clear()
     this.host.close()

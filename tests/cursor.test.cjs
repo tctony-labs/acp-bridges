@@ -34,7 +34,7 @@ test('v1 model config, preview, context, permissions and scoped sessions', async
   const a = await f.open()
   const { sessionId } = a
   const { agentCapabilities, _meta } = a.init.result
-  assert.ok(agentCapabilities.sessionCapabilities.close)
+  assert.ok(agentCapabilities.loadSession && agentCapabilities.sessionCapabilities.close)
   assert.ok(_meta.steering.supported && agentCapabilities.promptCapabilities.image)
   const cwd = f.home
   const options = await a.call('session/options', { cwd })
