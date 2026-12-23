@@ -165,7 +165,7 @@ test('MCP forms preserve types, retry submission errors and distinguish cancella
     [{ action: 1, content: { n: 1 } }, { action: 3 }])
 })
 
-test('only pending forms return after reconnect and invalid choices never reach the host', async t => {
+test('reconnect restores pending forms and rejects unknown choices', async t => {
   const f = await fixture(t)
   const a = await f.open()
   const forms = () => a.frames.filter(m => m.method === 'elicitation/create')

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import { Account, configurePermissions } from './account'
+import { Commands } from './commands'
 import { chunk, input, tool, userUpdates } from './content'
 import { history } from './history'
 import { Host, HostError, type Wire } from './host'
@@ -41,6 +42,7 @@ export class Session {
   private seen = new Set<string>()
   private textId = randomUUID()
   private thoughtId = randomUUID()
+  readonly commands: Commands
 
   constructor(readonly id: string, private cwd: string, private client: Connection,
     readonly host: Host, readonly account: Account, private models: Models, private v2: boolean,
@@ -48,11 +50,12 @@ export class Session {
     private systemPrompt: string | undefined, private lost: () => void) {
     this.push = new Push(client, id)
     this.interactions = new Interactions(client, host, id, forms)
+    this.commands = new Commands(host, id, cwd, v2)
   }
 
   get setup() {
     const configOptions = this.configOptions
-    if (this.v2) return { configOptions }
+    if (this.v2) return { configOptions, availableCommands: this.commands.available }
     const availableModels = configOptions[0].options.map((o: Wire) => ({
       name: o.name, modelId: o.value
     }))
@@ -90,7 +93,7 @@ export class Session {
     else this.update(update)
   }
 
-  async open(meta: Wire, mode: 'load' | 'resume' | 'new' | 'recover') {
+  async open(meta: Wire, clientId: string, mode: 'load' | 'resume' | 'new' | 'recover') {
     const controller = this.stream = new AbortController()
     const { signal } = controller
     const timeout = setTimeout(() => controller.abort(), 15000)
@@ -112,6 +115,9 @@ export class Session {
       this.metadata(meta)
       void this.watchMetadata(signal).catch(() => {
         if (!signal.aborted) console.error('cursor-acp: live session metadata unavailable')
+      })
+      await this.commands.refresh(clientId).catch(() => {
+        console.error('cursor-acp: skill catalog unavailable')
       })
       const watch = this.host.watch('WatchSessionInteractions', { sessionId: this.id }, signal)
       const pending = (await watch.next()).value
@@ -274,17 +280,28 @@ export class Session {
     if (this.interactions.pending) return failure(-32000, 'Waiting for user input')
     if (this.cancelling) return failure(-32000, 'Cancelling')
     const inject = steer || !!this.running
+    const command = !inject && blocks.every(b => b.type === 'text') ? message.text.trim() : ''
     const { messageId } = message
     const sessionId = this.id
     let response: Response | Promise<Response> = { result: { messageId } }
     const send = async () => {
       const clientInstanceId = await this.account.authenticate()
+      if (command.startsWith('/') && command !== '/compact') {
+        const output = await this.command(command, clientInstanceId)
+        if (output !== undefined) {
+          if (this.v2) this.update(chunk('user_message_chunk', message.text, messageId))
+          this.update(chunk('agent_message_chunk', output, randomUUID()))
+          if (!this.v2) response = { result: { stopReason: 'end_turn' } }
+          return
+        }
+      }
+      message.text = this.commands.expand(message.text)
       const userContext = { userMessage: message }
       const action = inject ? { injectContextAction: {
         expectedRunId: this.running, injectionId: messageId, userContext
-      } } : { userMessageAction: userContext }
+      } } : command === '/compact' ? { summarizeAction: {} } : { userMessageAction: userContext }
       if (!inject) await configurePermissions(this.host, sessionId, clientInstanceId)
-      this.own.add(messageId)
+      if (command !== '/compact') this.own.add(messageId)
       const sent = await this.host.call('SendAction', {
         sessionId, clientInstanceId, action, requestedModel: this.models.requested,
         turnOptions: { clientSupportsInlineImages: true,
@@ -311,6 +328,44 @@ export class Session {
       this.sending = undefined
     }
     return response
+  }
+
+  private async command(text: string, clientId: string) {
+    const name = text.split(/\s+/, 1)[0]
+    const arg = text.slice(name.length).trim()
+    switch (name) {
+      case '/usage':
+      case '/status': {
+        const lines = [this.models.current.modelId, this.cwd, this.plan ? 'Plan' : 'Agent']
+        if (this.context) lines.push('Context: ' + this.context.used + ' / ' + this.context.size)
+        lines.push(await this.account.usage().catch(() => 'Account usage unavailable'))
+        return lines.join('\n')
+      }
+      case '/skills': {
+        const output = await this.commands.refresh(clientId, true)
+        this.publishCommands()
+        return output || 'No skills'
+      }
+      case '/plan':
+        await this.select('mode', this.plan ? 'agent' : 'plan')
+        return this.plan ? 'Plan mode' : 'Agent mode'
+      case '/rename':
+        if (!arg) throw new HostError('Expected /rename <title>', -32602)
+        await this.host.call('SetSessionTitle', { sessionId: this.id, title: arg })
+        return arg
+      case '/mcp': return this.commands.mcp(arg)
+      case '/compact': throw new HostError('Expected /compact', -32602)
+      case '/goal':
+      case '/logout':
+      case '/review':
+      case '/review-branch':
+      case '/review-commit': throw new HostError('Unsupported command: ' + name, -32602)
+    }
+  }
+
+  publishCommands() {
+    this.update({ sessionUpdate: 'available_commands_update',
+      availableCommands: this.commands.available })
   }
 
   async cancel() {

@@ -135,13 +135,16 @@ export class Adapter {
         () => { void this.recover(session) })
       const replay = method === 'session/load' || params.replayFrom?.type === 'start'
       try {
-        await session.open(meta, replay ? 'load' : create ? 'new' : 'resume')
+        await session.open(meta, clientId, replay ? 'load' : create ? 'new' : 'resume')
       } catch (error) {
         session.close()
         throw error
       }
       this.sessions.get(id)?.close()
       this.sessions.set(id, session)
+      if (!this.v2) setImmediate(() => {
+        if (this.sessions.get(id) === session) session.publishCommands()
+      })
       return { result: { ...session.setup, ...(create || fork ? { sessionId: id } : {}) } }
     } finally {
       this.loading.delete(id)
@@ -161,7 +164,7 @@ export class Adapter {
       if (this.sessions.get(id) !== session) break
       try {
         await session.host.ready(false)
-        await session.account.authenticate()
+        const clientId = await session.account.authenticate()
         const meta = await metadata(session.host, id)
         if (!meta) {
           this.sessions.delete(id)
@@ -169,7 +172,7 @@ export class Adapter {
           break
         }
         if (this.sessions.get(id) !== session) break
-        await session.open(meta, 'recover')
+        await session.open(meta, clientId, 'recover')
         console.error('cursor-acp: session restored')
         break
       } catch {
