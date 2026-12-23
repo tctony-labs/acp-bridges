@@ -1,0 +1,212 @@
+import { BinaryReader } from '@bufbuild/protobuf/wire'
+import { chunk, tool, userUpdates } from './content'
+import type { Host, Wire } from './host'
+
+// Session blobs contain binary ConversationTurnStructure, UserMessage and ConversationStep
+// messages even on the JSON transport. Read only the fields needed for display.
+function fields(bytes?: Buffer) {
+  const values = new Map<number, Buffer[]>()
+  const integers = new Map<number, number>()
+  const reader = new BinaryReader(bytes ?? Buffer.alloc(0))
+  while (reader.pos < reader.len) {
+    const [id, wire] = reader.tag()
+    if (wire === 0) {
+      integers.set(id, reader.int32())
+      continue
+    }
+    if (wire !== 2) {
+      reader.skip(wire, id)
+      continue
+    }
+    if (!values.has(id)) values.set(id, [])
+    values.get(id)!.push(Buffer.from(reader.bytes()))
+  }
+  return {
+    integer: (id: number) => integers.get(id),
+    all: (id: number) => values.get(id) ?? [],
+    first: (id: number) => values.get(id)?.[0],
+    text: (id: number) => values.get(id)?.[0]?.toString(),
+    ref: (id: number) => values.get(id)?.[0]?.toString('base64')
+  }
+}
+
+type Fields = ReturnType<typeof fields>
+
+const tools = new Map([
+  [1, 'shell'], [3, 'delete'], [4, 'glob'], [5, 'grep'], [8, 'read'], [9, 'updateTodos'],
+  [10, 'readTodos'], [12, 'edit'], [13, 'ls'], [14, 'readLints'], [15, 'mcp'], [16, 'semSearch'],
+  [17, 'createPlan'], [18, 'webSearch'], [19, 'task'], [23, 'askQuestion'], [24, 'fetch'],
+  [37, 'webFetch'], [1000, 'execute']
+])
+
+function grepLines(output: Fields) {
+  const results = output.all(4).map(entry => fields(entry).first(2))
+  if (output.first(5)) results.push(output.first(5))
+  return results.flatMap(bytes => {
+    const result = fields(bytes)
+    if (result.first(1)) return fields(result.first(1)).all(1).map(fields)
+      .map(row => row.text(1) + ': ' + (row.integer(2) ?? 0))
+    if (result.first(2)) return fields(result.first(2)).all(1).map(file => file.toString())
+    return fields(result.first(3)).all(1).map(fields).flatMap(file =>
+      file.all(2).map(fields).map(line =>
+        [file.text(1), line.integer(1), line.text(2)].filter(Boolean).join(':')))
+  })
+}
+
+function toolLines(name: string, output: Fields) {
+  switch (name) {
+    case 'glob': return output.all(3).map(file => file.toString())
+    case 'grep': return grepLines(output)
+    case 'ls': {
+      const root = fields(output.first(1))
+      return [...root.all(2), ...root.all(3)].map(entry => fields(entry).text(1))
+    }
+    case 'readLints': return output.all(1).map(fields).flatMap(file =>
+      file.all(2).map(fields).map(d => file.text(1) + ': ' + d.text(3)))
+    case 'mcp': return output.all(1).map(item => fields(fields(item).first(1)).text(1))
+    case 'webSearch': return output.all(1).map(fields).map(item => item.text(2))
+    case 'askQuestion': return output.all(1).map(fields).map(answer =>
+      [...answer.all(2), answer.text(3)].filter(Boolean).join(', '))
+    case 'updateTodos':
+    case 'readTodos': return output.all(1).map(fields).map(todo => todo.text(2))
+    case 'webFetch':
+    case 'fetch': return [output.text(2)]
+    case 'task': return [output.text(5)]
+    case 'semSearch':
+    case 'execute': return [output.text(1)]
+    default: return []
+  }
+}
+
+function toolDetails(name: string, result: Fields, blobs: Map<string, Buffer>) {
+  const tag = [1, 2, 3, 4, 5, 6, 7].find(id => result.first(id))
+  if (!tag) return
+  const out = fields(result.first(tag))
+  if (name === 'shell') {
+    if (tag === 3) return { failure: { message: 'Shell timeout', timeoutMs: out.integer(3) } }
+    if (tag > 3) return { failure: { message: out.text(3) } }
+    const stdout = out.text(5)
+    const stderr = out.text(6)
+    return { [tag === 1 ? 'success' : 'failure']: {
+      stdout: stdout || (stderr ? undefined : out.text(tag === 1 ? 10 : 9)),
+      stderr, exitCode: out.integer(3) ?? 0, signal: out.text(4)
+    } }
+  }
+  if (tag !== 1) {
+    if (tag === 4 && (name === 'askQuestion' || name === 'execute')) return { async: {} }
+    if (name === 'ls' && tag === 4) return { failure: { message: 'Directory listing timeout' } }
+    const pathError = ['delete', 'edit', 'ls', 'fetch'].includes(name) ||
+      name === 'webFetch' && tag === 2
+    const message = pathError ? out.text(2) || out.text(1000) || out.text(1) : out.text(1)
+    return { failure: { message } }
+  }
+  if (name === 'edit') return { success: {
+    linesAdded: out.integer(3), linesRemoved: out.integer(4), diffString: out.text(5),
+    beforeFullFileContent: out.text(6), afterFullFileContent: out.text(7)
+  } }
+  if (name === 'read') {
+    const content = out.text(1) ?? blobs.get(out.ref(10) ?? '')?.toString()
+    return { success: { content } }
+  }
+  const content = toolLines(name, out).filter(Boolean).join('\n')
+  return name === 'mcp' && out.integer(2) ? { failure: { content } } : { success: { content } }
+}
+
+function stepUpdates(bytes: Buffer, id: string, v2: boolean, blobs: Map<string, Buffer>): Wire[] {
+  const step = fields(bytes)
+  if (step.first(1)) return [chunk('agent_message_chunk', fields(step.first(1)).text(1) ?? '', id)]
+  if (step.first(3)) return [chunk('agent_thought_chunk', fields(step.first(3)).text(1) ?? '', id)]
+  if (!step.first(2)) return []
+  const saved = fields(step.first(2))
+  const truncated = fields(saved.first(34))
+  const original = blobs.get(truncated.ref(1) ?? '')
+  const call = saved.first(34) ? fields(fields(original).first(2) ?? truncated.first(5)) : saved
+  const [tag, name] = [...tools].find(([tag]) => call.first(tag)) ?? [0, 'tool']
+  const body = fields(call.first(tag))
+  const args = fields(body.first(1))
+  const input: Wire = {}
+  if (name === 'shell') input.command = args.text(1)
+  if (['delete', 'read', 'edit', 'ls'].includes(name)) input.path = args.text(1)
+  if (name === 'grep') Object.assign(input, { pattern: args.text(1), path: args.text(2) })
+  if (name === 'glob') Object.assign(input, { globPattern: args.text(2), path: args.text(1) })
+  if (name === 'mcp') input.toolName = args.text(5) || args.text(1)
+  if (['webFetch', 'fetch'].includes(name)) input.url = args.text(1)
+  if (['semSearch', 'webSearch'].includes(name)) input.query = args.text(1)
+  if (name === 'askQuestion') input.title = args.text(1)
+  if (name === 'task') input.description = args.text(1)
+  const result = toolDetails(name, fields(body.first(2)), blobs)
+  const toolCall = { [name + 'ToolCall']: { args: input, result } }
+  const callId = call.text(57) || saved.text(57) || id
+  const done = !!result || !!saved.first(34) || saved.integer(60) != null || !tag
+  const update = tool({ callId, toolCall }, done, v2)
+  const label = input.toolName || input.query || input.url || input.title || input.description
+  if (label) update.title = name + ' ' + label
+  if (!result && done) update.title += ' (result unavailable)'
+  if (!v2) update.sessionUpdate = 'tool_call'
+  return [update]
+}
+
+// Use a bounded read for untitled list entries. Never write a preview over a manual title.
+export async function preview(host: Host, sessionId: string) {
+  const { page } = await host.call('ListSessionTurns', {
+    sessionId, pageParams: { limit: 1, maxPageBytes: '65536' }
+  })
+  const blob = (id?: string) => {
+    const entry = page?.blobs?.find((b: Wire) => b.blobId === id)
+    return entry && Buffer.from(entry.data, 'base64')
+  }
+  const turn = fields(blob(page?.turns?.[0]?.turnBlobId))
+  const message = fields(blob(fields(turn.first(1)).ref(1)))
+  const text = message.text(1) || blob(message.ref(18))?.toString()
+  return text?.trim().replace(/\s+/g, ' ').slice(0, 100)
+}
+
+export async function historyTurns(host: Host, sessionId: string, v2: boolean,
+  skip?: Set<string>) {
+  const pages: Array<Array<{ id: string; updates: Wire[] }>> = []
+  let before
+  do {
+    const { page } = await host.call('ListSessionTurns', { sessionId, before })
+    const turns: Array<{ id: string; updates: Wire[] }> = []
+    const blobs = new Map<string, Buffer>()
+    for (const blob of page?.blobs ?? []) blobs.set(blob.blobId, Buffer.from(blob.data, 'base64'))
+    for (const row of page?.turns ?? []) {
+      if (skip?.has(row.turnBlobId)) continue
+      const updates: Wire[] = []
+      if (row.omitted) {
+        updates.push(chunk('agent_message_chunk', '[History unavailable]'))
+        turns.push({ id: row.turnBlobId, updates })
+        continue
+      }
+      const agent = fields(blobs.get(row.turnBlobId)).first(1)
+      if (!agent) continue
+      const turn = fields(agent)
+      const user = fields(blobs.get(turn.ref(1) ?? ''))
+      const selectedImages = fields(user.first(3)).all(1).map(bytes => {
+        const image = fields(bytes)
+        return {
+          blobId: image.ref(1), mimeType: image.text(7),
+          data: image.ref(8) ?? fields(image.first(9)).ref(2)
+        }
+      })
+      const text = user.text(1) || blobs.get(user.ref(18) ?? '')?.toString()
+      updates.push(...await userUpdates(host, sessionId, {
+        isSimulatedMsg: !!user.integer(5), text, messageId: user.text(2),
+        selectedContext: { selectedImages }
+      }))
+      for (const ref of turn.all(2)) {
+        const key = ref.toString('base64')
+        const step = blobs.get(key)
+        if (step) updates.push(...stepUpdates(step, key, v2, blobs))
+      }
+      turns.push({ id: row.turnBlobId, updates })
+    }
+    pages.unshift(turns)
+    before = page?.nextCursor
+  } while (before)
+  return pages.flat()
+}
+
+export async function history(host: Host, sessionId: string, v2: boolean, skip?: Set<string>) {
+  return (await historyTurns(host, sessionId, v2, skip)).flatMap(turn => turn.updates)
+}

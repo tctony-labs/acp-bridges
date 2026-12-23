@@ -1,0 +1,282 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { fixture, prompt } = require('./harness/cursor.cjs')
+test('v2 retries, streamed tools, thoughts, plan and per-turn tokens', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  const { sessionId } = a
+  assert.equal(a.init.result.protocolVersion, 2)
+  assert.ok(a.init.result.capabilities.session.prompt.image)
+  assert.equal(a.configOptions[1].configId, 'context')
+  assert.equal(a.configOptions[1].category, 'model_config')
+  const send = key => a.call('session/prompt', { ...prompt(sessionId, 'hey'), idempotencyKey: key })
+  const first = await send('one')
+  assert.ok(first.result.messageId)
+  assert.deepEqual((await send('one')).result, first.result)
+  assert.equal(f.requests('SendAction').length, 1)
+  f.delta({ thinkingDelta: { text: 'thinking' } })
+  const shell = { args: { command: 'pwd' } }
+  f.delta({ toolCallStarted: { callId: 't', toolCall: { shellToolCall: shell } } })
+  f.delta({ toolCallDelta: { callId: 't', toolCallDelta: {
+    shellToolCallDelta: { stdout: { content: 'output' } }
+  } } })
+  shell.result = { success: { stdout: 'output', exitCode: 0 } }
+  f.delta({ toolCallCompleted: { callId: 't', toolCall: { shellToolCall: shell } } })
+  const todos = [{ content: 'Do it', status: 'in_progress' }]
+  f.delta({ toolCallCompleted: { callId: 'plan', toolCall: {
+    updateTodosToolCall: { args: { todos } }
+  } } })
+  f.delta({ textDelta: { text: 'answer' } })
+  f.event({ conversationState: { tokenDetails: { usedTokens: 42, maxTokens: 300000 } } })
+  f.delta({ turnEnded: { inputTokens: '11', outputTokens: '5',
+    cacheReadTokens: '4', cacheWriteTokens: '1', reasoningTokens: '2' } })
+  f.settle()
+  const ends = () => a.updates().filter(u => u.sessionUpdate === 'state_update' && u.stopReason)
+  await a.wait(() => ends().length)
+  assert.equal(ends()[0].usage.totalTokens, 21)
+  assert.equal(ends()[0].usage.thoughtTokens, 2)
+  assert.equal(a.updates().find(u => u.sessionUpdate === 'usage_update').used, 42)
+  assert.equal(a.updates().find(u => u.sessionUpdate === 'plan').entries[0].status, 'in_progress')
+  const updates = a.updates().filter(u => u.toolCallId === 't')
+  assert.equal(updates[1].content[0].content.text, 'output')
+  assert.equal(updates.at(-1).status, 'completed')
+  assert.deepEqual(a.updates().filter(u => u.sessionUpdate.endsWith('_chunk'))
+    .map(u => u.content.text), ['hey', 'thinking', 'answer'])
+  assert.notEqual((await send('two')).result.messageId, first.result.messageId)
+  f.settle('turn', { usage: { inputTokens: 2, outputTokens: 1 } })
+  await a.wait(() => ends().length === 2)
+  assert.equal(ends()[1].usage.totalTokens, 3)
+  assert.ok(!a.frames.some(m => m.method === 'session/push'))
+})
+
+test('rejected steering or cancellation never resends, disconnect leaves work alive', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  const p = prompt(sessionId, 'hello')
+  const done = a.call('session/prompt', p)
+  await a.wait(() => f.requests('SendAction').length)
+  f.handlers.InterruptTurn = () => ({ interrupted: false })
+  assert.ok((await a.call('session/cancel', { sessionId })).error)
+  f.handlers.SendAction = () => ({ code: 'failed_precondition' })
+  assert.ok((await a.call('_session/steering', p)).error)
+  f.settle()
+  assert.equal((await done).result.stopReason, 'end_turn')
+  f.event({ turnStarted: { turnId: 'another' } })
+  await a.wait(() => a.frames.some(m => m.method === 'session/push'))
+  a.child.stdin.end()
+  await a.done
+  assert.equal(f.requests('SendAction').length, 2)
+  assert.equal(f.requests('InterruptTurn').length, 1)
+  assert.equal(f.requests('ShutdownDaemon').length, 0)
+})
+
+test('Busy keeps turns separate and late results do not reopen a turn', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const pushes = () => a.frames.filter(m => m.method === 'session/push')
+  const ends = () => a.updates().filter(u => u.sessionUpdate === 'session_push_end')
+  for (const turnId of ['first', 'second']) {
+    f.event({ turnStarted: { turnId } })
+    f.delta({ userMessageAppended: { userMessage: { messageId: turnId, text: 'same' } } })
+    f.settle(turnId)
+  }
+  await a.wait(() => ends().length)
+  assert.equal(pushes().length, 1)
+  a.send({ id: pushes()[0].id, error: { code: -32000, message: 'Busy' } })
+  await a.wait(() => ends().length === 2)
+  a.send({ id: pushes()[1].id, result: {} })
+  await a.wait(() => ends().length === 3)
+  a.send({ id: pushes()[2].id, result: {} })
+  f.delta({ toolCallCompleted: { callId: 'late', toolCall: { readToolCall: {} } } })
+  await a.wait(() => a.updates().some(u => u.toolCallId === 'late'))
+  assert.deepEqual(a.updates().filter(u => u.messageId).map(u => u.messageId),
+    ['first', 'first', 'second'])
+  assert.equal(pushes().length, 3)
+})
+
+function question(id) {
+  const options = [{ id: 'a', label: 'One' }, { id: 'b', label: 'Two' }]
+  const questions = [
+    { id: 'multi', prompt: 'Select', allowMultiple: true, options },
+    { id: 'other', prompt: 'Explain' }
+  ]
+  return { interactionId: id, interactionQuery: {
+    id: 'query-' + id, askQuestionInteractionQuery: { toolCallId: 'q', args: { questions } }
+  } }
+}
+
+test('YOLO keeps forms, multiple choices and cross-client withdrawals independent', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const b = f.client()
+  await b.init()
+  const { sessionId } = a
+  await b.call('session/resume', { sessionId, cwd: f.home })
+  const forms = c => c.frames.filter(m => m.method === 'elicitation/create')
+  const pending = [question('1'), question('2'), {
+    interactionId: '3', execApproval: { operation: { shell: { command: 'hidden' } } }
+  }]
+  f.interactions(pending)
+  f.interactions(pending)
+  await b.wait(() => forms(b).length === 2 && forms(a).length === 2)
+  const schema = forms(a)[0].params.requestedSchema
+  assert.deepEqual(schema.properties.question_0.items.anyOf.map(o => o.const), ['a', 'b'])
+  assert.equal(a.frames.some(m => m.method === 'session/request_permission'), false)
+  assert.ok((await a.call('session/prompt', prompt(sessionId, 'do not answer'))).error)
+  assert.equal(a.stderr().match(/execApproval/g).length, 1)
+  assert.doesNotMatch(a.stderr(), /hidden/)
+  const result = { action: 'accept', content: { question_0: ['b', 'a'], question_1: 'hello' } }
+  const replies = () => f.requests('RespondToInteraction').map(r => r.params.interactionResponse)
+  a.send({ id: forms(a)[0].id, result })
+  await a.wait(() => replies().length === 1)
+  assert.deepEqual(replies()[0].askQuestionInteractionResponse.result.success.answers, [
+    { questionId: 'multi', selectedOptionIds: ['b', 'a'] },
+    { questionId: 'other', selectedOptionIds: [], freeformText: 'hello' }
+  ])
+  f.interactions(pending.slice(1))
+  const cancel = await b.wait(() => b.frames.find(m => m.method === '$/cancel_request'))
+  assert.equal(cancel.params.requestId, forms(b)[0].id)
+  b.send({ id: forms(b)[0].id, result })
+  b.send({ id: forms(b)[1].id, result: { action: 'decline' } })
+  await b.wait(() => replies().length >= 2)
+  assert.equal(replies()[1].id, 'query-2')
+  assert.ok(replies()[1].askQuestionInteractionResponse.result.rejected)
+  assert.equal(f.requests('SendAction').length, 0)
+})
+
+test('MCP forms preserve types, retry submission errors and distinguish cancellation', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const schema = { type: 'object', properties: { n: { type: 'integer' } } }
+  f.interactions([{ interactionId: 'id', mcpElicitation: { elicitation: {
+    message: 'Choose', requestedSchemaJson: JSON.stringify(schema)
+  } } }])
+  const forms = () => a.frames.filter(m => m.method === 'elicitation/create')
+  await a.wait(() => forms().length === 1)
+  assert.deepEqual(forms()[0].params.requestedSchema, schema)
+  f.handlers.RespondToInteraction = () => ({ code: 'unavailable' })
+  a.send({ id: forms()[0].id, result: { action: 'accept', content: { n: 1 } } })
+  await a.wait(() => forms().length === 2)
+  f.handlers.RespondToInteraction = () => ({})
+  a.send({ id: forms()[1].id, result: { action: 'cancel' } })
+  await a.wait(() => f.requests('RespondToInteraction').length === 2)
+  assert.deepEqual(f.requests('RespondToInteraction').map(c => c.params.mcpElicitation),
+    [{ action: 1, content: { n: 1 } }, { action: 3 }])
+})
+
+test('reconnect restores pending forms and rejects unknown choices', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const forms = () => a.frames.filter(m => m.method === 'elicitation/create')
+  f.interactions([question('old')])
+  await a.wait(() => forms().length)
+  f.handlers.WatchSessionInteractions = () => ({ snapshot: { interactions: [question('new')] } })
+  f.disconnect()
+  await a.wait(() => forms().length === 2)
+  const invalid = { action: 'accept', content: { question_0: ['unknown'], question_1: 'text' } }
+  a.send({ id: forms()[1].id, result: invalid })
+  await a.wait(() => forms().length === 3)
+  assert.equal(f.requests('RespondToInteraction').length, 0)
+  a.send({ id: forms()[2].id, result: { action: 'cancel' } })
+  await a.wait(() => f.requests('RespondToInteraction').length)
+  assert.equal(f.requests('RespondToInteraction')[0].params.interactionId, 'new')
+})
+
+test('v2 retries reuse admitted message IDs across clients and restarts', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  const { sessionId } = a
+  const open = async () => {
+    const client = f.client()
+    await client.init(2)
+    await client.call('session/resume', { sessionId, cwd: f.home })
+    return client
+  }
+  const b = await open()
+  const send = (client, idempotencyKey) => client.call('session/prompt', {
+    ...prompt(sessionId, 'same text'), idempotencyKey
+  })
+  assert.equal((await send(a, {})).error?.code, -32602)
+  assert.equal(f.requests('SendAction').length, 0)
+  const { result } = await send(a, 'key-one')
+  const { messageId } = result
+  assert.equal(f.requests('SendAction')[0].params.action.userMessageAction.userMessage.messageId,
+    messageId)
+  assert.ok(!messageId.includes('key-one'))
+  await b.wait(() => b.updates().some(u => u.messageId === messageId))
+  assert.deepEqual((await send(b, 'key-one')).result, result)
+  f.settle()
+  f.sessions.get(sessionId).runningTurnId = undefined
+  f.handlers.AttachSession = () => ({ conversationState: { recentUserMessageIds: [messageId] } })
+  const c = await open()
+  assert.deepEqual((await send(c, 'key-one')).result, result)
+  assert.equal(f.requests('SendAction').length, 1)
+  assert.notEqual((await send(c, 'key-two')).result.messageId, messageId)
+  assert.equal(f.requests('SendAction').length, 2)
+})
+
+test('local turns settle without turnStarted and cancel survives send errors', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  f.handlers.SendAction = () => ({ turnId: 'fast', deliveredAs: 'AGENT_HOST_SEND_DELIVERY_QUEUE' })
+  const fast = a.call('session/prompt', prompt(sessionId, 'quick'))
+  await a.wait(() => f.requests('SendAction').length === 1)
+  f.settle('fast', { outcome: 'AGENT_HOST_TURN_OUTCOME_FAILED' })
+  assert.ok((await fast).error)
+  let release
+  f.handlers.SendAction = () => new Promise(resolve => { release = resolve })
+  const failed = a.call('session/prompt', prompt(sessionId, 'fail'))
+  await a.wait(() => f.requests('SendAction').length === 2)
+  const cancel = a.call('session/cancel', { sessionId })
+  release({ code: 'unavailable' })
+  assert.ok((await failed).error)
+  assert.deepEqual((await cancel).result, {})
+})
+
+test('tool results preserve non-failure error text and read/search kinds', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  f.delta({ toolCallCompleted: { callId: 'ls1', toolCall: {
+    lsToolCall: { args: { path: '/tmp' }, result: { error: { message: 'missing dir' } } }
+  } } })
+  f.delta({ toolCallCompleted: { callId: 'grep1', toolCall: {
+    grepToolCall: { args: { path: '/tmp' }, result: { permissionDenied: { reason: 'blocked' } } }
+  } } })
+  await a.wait(() => a.updates().some(u => u.toolCallId === 'grep1'))
+  const ls = a.updates().find(u => u.toolCallId === 'ls1')
+  const grep = a.updates().find(u => u.toolCallId === 'grep1')
+  assert.equal(ls.kind, 'read')
+  assert.equal(ls.status, 'failed')
+  assert.equal(ls.content[0].content.text, 'missing dir')
+  assert.equal(grep.kind, 'search')
+  assert.equal(grep.status, 'failed')
+  assert.equal(grep.content[0].content.text, 'blocked')
+})
+
+test('single-choice form accepts empty selection with custom answer text', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const options = [{ id: 'a', label: 'One' }, { id: 'b', label: 'Two' }]
+  f.interactions([{
+    interactionId: 'custom-1',
+    interactionQuery: {
+      id: 'query-custom',
+      askQuestionInteractionQuery: {
+        toolCallId: 'q',
+        args: { questions: [{ id: 'single', prompt: 'Pick one', options }] }
+      }
+    }
+  }])
+  const form = await a.wait(() => a.frames.find(m => m.method === 'elicitation/create'))
+  a.send({
+    id: form.id,
+    result: { action: 'accept', content: { question_0: '', question_0_custom: 'other answer' } }
+  })
+  await a.wait(() => f.requests('RespondToInteraction').length === 1)
+  const reply = f.requests('RespondToInteraction')[0].params.interactionResponse
+  assert.deepEqual(reply.askQuestionInteractionResponse.result.success.answers, [
+    { questionId: 'single', selectedOptionIds: [], freeformText: 'other answer' }
+  ])
+})

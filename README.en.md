@@ -12,6 +12,7 @@ Start a task in the terminal, follow its progress in your editor, and answer a p
 | --- | --- | --- | --- |
 | Codex | `@tctony/codex-acp` | `codex-acp` | Codex app-server |
 | Antigravity | `@tctony/agy-acp` | `agy-acp` | Antigravity Shared Server |
+| [Cursor / Grok Build](packages/cursor/README.md) | `@tctony/cursor-acp` | `cursor-acp` | Grok agent-host |
 
 Each adapter is a separate npm package with its own version. [Compare adapter features (in Chinese)](FEATURES.md) before choosing one.
 
@@ -30,7 +31,13 @@ flowchart TD
     Server --> Session[Shared session]
 ```
 
-Codex uses WebSocket over a Unix socket. Antigravity uses Connect RPC. Neither adapter requires an additional bridge daemon.
+Codex uses WebSocket over a Unix socket. Antigravity and Cursor use Connect RPC. All three adapters connect directly to the agent’s server.
+
+### Cursor in the terminal and editor
+
+Set the editor’s ACP command to `cursor-acp`. To follow the same session in a terminal, run `cursor-acp daemon start`, then select that session with `cursor-agent --leader --leader-socket "${GROK_HOME:-$HOME/.grok}/agent-host/cursor-acp.sock"`. The first session loads the existing login and model catalog. Subsequent windows reuse the service. See the [Cursor setup and command reference (Chinese)](packages/cursor/README.md).
+
+The shared service generates a title from the first text prompt. Run `cursor-acp usage` or `cursor-acp status` to check your allowance without opening a session.
 
 ## Shared sessions
 

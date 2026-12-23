@@ -1,7 +1,7 @@
 import { hash } from 'node:crypto'
 import type { Wire } from '../shared-server/connect'
 import { extractToolInfo, extractUserText, interactionKey } from './tools'
-import { inlineImage } from './turns'
+import { inlineImage } from '@tctony/acp-core/local-image'
 
 const SKIP_STEP_TYPES = new Set([
   'CORTEX_STEP_TYPE_UNSPECIFIED',

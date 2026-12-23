@@ -12,6 +12,7 @@
     "test:diff": "pnpm build && node --test tests/diff.test.cjs",
     "test:agy": "pnpm build && node --test --test-timeout=15000 tests/agy*.test.cjs",
     "test:codex": "pnpm --filter @tctony/codex-acp build && node --test --test-timeout=15000 tests/codex*.test.cjs",
+    "test:cursor": "pnpm --filter @tctony/cursor-acp build && node --test --test-timeout=20000 tests/cursor*.test.cjs",
     "test:pack": "pnpm build && node --test tests/pack.test.cjs",
     "test": "pnpm build && node --test --test-timeout=20000 tests/*.test.cjs"
   },
