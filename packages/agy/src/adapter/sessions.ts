@@ -45,6 +45,7 @@ export class Session {
   private state = 'idle'
   private onIdle?: () => void
   private turnFailed = false
+  private v2Compact?: Prompt['compact']
   private trajectory = ''
   private length = 0
   private running = false
@@ -213,10 +214,20 @@ export class Session {
     const update: Wire = { sessionUpdate: 'state_update', state, background: [] }
     if (!this.running && this.foreground) {
       update.stopReason = this.cancellation?.confirmed ? 'cancelled' : 'end_turn'
-      if (this.turnFailed && !this.cancellation?.confirmed) {
-        update.stopReason = 'error'
-        update.error = { code: -32000, message: 'Shared server turn failed' }
+      if (!this.cancellation?.confirmed) {
+        if (this.turnFailed || this.v2Compact?.status === 'failed') {
+          update.stopReason = 'error'
+          const message = this.v2Compact ? 'Compaction failed' : 'Shared server turn failed'
+          update.error = { code: -32603, message }
+        } else if (this.v2Compact) {
+          const text = this.v2Compact.status === 'done'
+            ? 'Context compacted.'
+            : 'No compaction confirmed.'
+          this.update({ sessionUpdate: 'agent_message_chunk', messageId: randomUUID(),
+            content: { type: 'text', text } })
+        }
       }
+      this.v2Compact = undefined
       update.usage = this.foreground.result()
       this.foreground = undefined
       this.turnFailed = false
@@ -380,14 +391,16 @@ export class Session {
           finish({ result: { messageId } })
         }
       }
-      const compact = this.local?.compact
-      if (this.local && (own || index >= (compact?.from ?? this.length))) {
-        this.local.started = true
-        if (compact && step.type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
+      const compact = this.local?.compact ?? this.v2Compact
+      if (compact && index >= compact.from) {
+        if (step.type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
           if (step.status === 'CORTEX_STEP_STATUS_DONE') compact.status = 'done'
           if (step.status === 'CORTEX_STEP_STATUS_ERROR') compact.status = 'failed'
         }
-        if (compact && step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') compact.status = 'failed'
+        if (step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') compact.status = 'failed'
+      }
+      if (this.local && (own || index >= (compact?.from ?? this.length))) {
+        this.local.started = true
         if (
           ['CORTEX_STEP_STATUS_CANCELED', 'CORTEX_STEP_STATUS_INTERRUPTED'].includes(step.status)
         ) {
@@ -501,6 +514,8 @@ export class Session {
       return failure(-32000, 'Session busy')
     }
     if (!Array.isArray(blocks)) return failure(-32602, 'Empty prompt')
+    if (this.v2 && blocks.some(b => !['text', 'image', 'resource', 'resource_link']
+      .includes(b?.type))) return failure(-32602, 'Unsupported prompt content')
     const message = promptBlocksToMessage(blocks)
     if (message.error !== undefined) return failure(-32602, message.error)
     const { items, media, plainText } = message
@@ -547,7 +562,7 @@ export class Session {
 
     const prepared = this.commands.prepare(items, blocks[0])
     if (prepared.error) return failure(-32000, prepared.error)
-    if (prepared.compact && (steer || media.length)) {
+    if (prepared.compact && (steer || media.length || this.running || this.busy)) {
       return failure(-32602, 'Send /compact as a separate text prompt')
     }
     const plannerConfig = this.plannerConfig()
@@ -567,9 +582,12 @@ export class Session {
     if (this.v2) {
       // A successful send may mean queued. Only a user step proves insertion.
       return new Promise<Response>((finish, reject) => {
+        if (prepared.compact) this.v2Compact = { from: this.length, status: 'pending' }
         this.insertions.set(clientMessageId, finish)
         void sent.catch(error => {
-          if (this.insertions.delete(clientMessageId)) reject(error)
+          if (!this.insertions.delete(clientMessageId)) return
+          if (prepared.compact) this.v2Compact = undefined
+          reject(error)
         })
       })
     }
@@ -601,6 +619,7 @@ export class Session {
   private dropInsertions() {
     for (const finish of this.insertions.values()) finish(failure(-32800, 'Request cancelled'))
     this.insertions.clear()
+    this.v2Compact = undefined
   }
 
   async cancel() {

@@ -235,3 +235,29 @@ test('v2 validates keys, forgets failures and distinguishes deliberate repeats',
   assert.deepEqual((await submit('local', '/rename Example')).result, rename.result)
   assert.equal(server.calls.filter(c => c.method === 'UpdateConversationAnnotations').length, 1)
 })
+
+test('v2 rejects unsupported mixed content and reports checkpoint failures after insertion',
+  async t => {
+    const opts = {}
+    const { client, server, home } = await fixture(t, { server: opts })
+    const a = client()
+    const sessionId = await open(a, home)
+    const params = promptParams(sessionId, 'hello')
+    params.prompt.push({ type: 'audio', mimeType: 'audio/wav', data: 'YWJj' })
+    a.request(12, 'session/prompt', params)
+    assert.equal((await response(a, 12)).msg.error.code, -32602)
+    assert.ok(!server.calls.some(c => c.method === 'SendUserCascadeMessage'))
+    for (const compact of ['done', 'error']) {
+      opts.compact = compact
+      a.request(13, 'session/prompt', promptParams(sessionId, '/compact'))
+      const { msg, seen } = await a.readUntil(state('idle'))
+      assert.ok(seen.some(m => m.id === 13 && m.result.messageId))
+      if (compact === 'error') {
+        assert.equal(update(msg).stopReason, 'error')
+        assert.match(update(msg).error.message, /compaction/i)
+      } else {
+        assert.ok(updates(seen).some(u => u.content?.text === 'Context compacted.'))
+        assert.equal(update(msg).stopReason, 'end_turn')
+      }
+    }
+  })
