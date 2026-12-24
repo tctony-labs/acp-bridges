@@ -204,6 +204,7 @@ export class Session {
   }
 
   suspend() {
+    this.commands.cancelLogin()
     this.forms.close()
     this.imageQueue = undefined
     this.failInsertions()
@@ -286,6 +287,9 @@ export class Session {
       return
     }
     switch (method) {
+      case 'mcpServer/oauthLogin/completed':
+        this.commands.loginCompleted(p)
+        break
       case 'serverRequest/resolved':
         this.forms.resolve(p.requestId)
         break
@@ -410,7 +414,7 @@ export class Session {
 
   private async submit(blocks: Wire[], steer: boolean, messageId: string): Promise<Response> {
     if (!Array.isArray(blocks) || !blocks.length) return failure(-32602, 'Invalid params')
-    if (this.cancelling || this.local?.cancelled ||
+    if (this.commands.loggingIn || this.cancelling || this.local?.cancelled ||
         (this.local && !((steer || this.version === 2) && this.turn))) {
       return failure(-32000, 'Busy')
     }
@@ -496,6 +500,7 @@ export class Session {
   }
 
   async cancel() {
+    if (this.commands.loggingIn) return this.commands.cancelLogin()
     if (this.local) this.local.cancelled = true
     if (!this.turn || this.cancelling) return
     this.cancelling = true
@@ -511,6 +516,7 @@ export class Session {
   }
 
   close() {
+    this.commands.cancelLogin()
     this.closed = true
     this.autoTitle?.cancel()
     this.failInsertions()

@@ -1,3 +1,4 @@
+import { openMcpUrl } from '@tctony/acp-core/mcp-auth'
 import type { AppServer, Wire } from '../app-server/client'
 import type { Auth } from './auth'
 import type { Options } from './options'
@@ -5,7 +6,7 @@ import { readQuota } from './usage'
 
 const builtins = [
   ['plan', 'Turn plan mode on.'],
-  ['mcp', 'Show the status of the MCP servers, or reconnect them.', '[reconnect]'],
+  ['mcp', 'List, sign in to or reconnect MCP servers.', '[login <name> | reconnect]'],
   ['skills', 'List available skills.'],
   ['status', 'Display session configuration and token usage.'],
   ['usage', 'Display session configuration and token usage.'],
@@ -35,7 +36,8 @@ export function parseCommand(blocks: Wire[]) {
   if (!builtin) return
   const [name, , hint] = builtin
   const arg = match[2] ?? ''
-  if ((!hint && arg) || (name === 'mcp' && arg && arg !== 'reconnect') ||
+  if ((!hint && arg) || (name === 'mcp' && arg && arg !== 'reconnect' &&
+      !/^login\s+\S+$/.test(arg)) ||
       (!arg && ['review-branch', 'review-commit', 'rename', 'goal'].includes(name))) {
     return { name, arg, usage: 'Usage: /' + name + (hint ? ' ' + hint : '') }
   }
@@ -124,7 +126,9 @@ export class Commands {
       case 'logout':
         await this.auth.logout()
         return 'Logged out of Codex.'
-      case 'mcp': return this.mcp(arg === 'reconnect')
+      case 'mcp':
+        if (/^login\s/.test(arg)) return this.login(arg.slice(6).trim())
+        return this.mcp(arg === 'reconnect')
       case 'goal': {
         const params = { threadId, origin: 'user' }
         if (arg === 'clear') {
@@ -140,6 +144,60 @@ export class Commands {
     }
   }
 
+  private pendingLogin?: {
+    name: string
+    id?: string
+    early?: Wire
+    finish: (success: boolean) => void
+  }
+
+  get loggingIn() {
+    return !!this.pendingLogin
+  }
+
+  cancelLogin() {
+    this.pendingLogin?.finish(false)
+  }
+
+  loginCompleted(event: Wire) {
+    const pending = this.pendingLogin
+    if (!pending || event.name !== pending.name) return
+    // The app-server can send the completion alongside the RPC response.
+    if (!pending.id) pending.early = event
+    else if (event.loginId === pending.id) pending.finish(event.success === true)
+  }
+
+  private async login(name: string) {
+    if (process.env.NO_BROWSER) throw new Error('Browser disabled')
+    let finish!: (ok: boolean) => void
+    const done = new Promise<boolean>(resolve => { finish = resolve })
+    this.pendingLogin = { name, finish }
+    const timer = setTimeout(() => finish(false), 300000)
+    try {
+      const start = await Promise.race([
+        this.server.call('mcpServer/oauth/login', {
+          threadId: this.threadId, name, timeoutSecs: 300
+        }),
+        done
+      ])
+      if (typeof start === 'boolean' || typeof start.loginId !== 'string' || !start.loginId) {
+        throw new Error('MCP login not started')
+      }
+      this.pendingLogin.id = start.loginId
+      const early = this.pendingLogin.early
+      if (early && early.loginId === start.loginId) {
+        finish(early.success === true)
+      } else if (!await openMcpUrl(start.authorizationUrl)) {
+        throw new Error('Could not open MCP login')
+      }
+      if (!await done) throw new Error('MCP login did not complete')
+      return 'Signed in to ' + name
+    } finally {
+      clearTimeout(timer)
+      this.pendingLogin = undefined
+    }
+  }
+
   private async mcp(reconnect: boolean) {
     if (reconnect) await this.server.call('config/mcpServer/reload')
     const lines: string[] = []
@@ -149,7 +207,8 @@ export class Commands {
         threadId: this.threadId, cursor, detail: 'toolsAndAuthOnly'
       })
       for (const server of page.data) {
-        const status = server.runtimeStatus ?? server.authStatus ?? 'unknown'
+        const status = [server.runtimeStatus, server.authStatus].filter(Boolean).join(', ')
+          || 'unknown'
         lines.push('- ' + server.name + ' (' + status + ')')
       }
       cursor = page.nextCursor

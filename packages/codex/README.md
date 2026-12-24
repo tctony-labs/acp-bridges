@@ -43,6 +43,12 @@ If you steer a message in Agent Shell while cancellation is in progress, the ada
 
 The adapter uses the shared server’s configuration. Process-level overrides, custom gateway changes and per-client MCP server configurations are unsupported.
 
+## MCP sign-in
+
+Use `/mcp` to check connection and authentication status. Run `/mcp login <name>` to open the system browser for an existing OAuth server. The adapter waits up to five minutes for the app-server to confirm that login for the current thread. Cancelling stops the local wait. Use `/mcp reconnect` to reload the configuration separately.
+
+During a turn, a URL request from an MCP server appears as a separate choice in clients that support forms. The form shows the server and destination origin. Accepting opens the HTTPS page and tells the server you chose to visit it. Complete authentication in the browser. The adapter leaves generic MCP forms and device verification to other clients. Browser login is unavailable with `NO_BROWSER` set.
+
 ## Custom answers
 
 When a question allows free text, the adapter links its `<id>_note` field to the choice field with `_meta._askUserQuestionCustomAnswer.questionId`. For asynchronous questions, a custom answer needs only the text field. Blocking questions require a choice too, so the marker includes the enum value to send in `optionValue`. Editors can present both fields as a single “Other” option.

@@ -40,3 +40,17 @@ export async function openMcpUrl(value: unknown, signal?: AbortSignal) {
     return false
   }
 }
+
+// A URL elicitation asks whether the user will visit a page. The server owns completion.
+export function mcpUrlRequest(server: unknown, value: unknown) {
+  const url = loginUrl(value)
+  if (!url || typeof server !== 'string' || !server.trim() || process.env.NO_BROWSER) return
+  return {
+    params: mcpLoginForm(server, url.origin),
+    async answer(result: Record<string, any>) {
+      const action = loginDecision(result)
+      if (action !== 'accept') return action
+      return await openMcpUrl(url.href) ? 'accept' : 'cancel'
+    }
+  }
+}

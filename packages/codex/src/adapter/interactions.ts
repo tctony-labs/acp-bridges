@@ -1,3 +1,4 @@
+import { loginUrl, mcpUrlRequest } from '@tctony/acp-core/mcp-auth'
 import type { Connection, Id } from '@tctony/acp-core/acp'
 import type { AppServer, Wire } from '../app-server/client'
 
@@ -113,6 +114,28 @@ export class Interactions {
     }
 
     const sessionId = this.sessionId
+    if (method === 'mcpServer/elicitation/request' && params.mode === 'url') {
+      if (!this.forms) return unsupported()
+      if (params.serverName === 'codex_apps' && params.environmentId == null) {
+        const host = loginUrl(params.url)?.hostname
+        if (!host || !/(^|\.)chatgpt(-staging)?\.com$/.test(host)) return unsupported()
+      }
+      const request = mcpUrlRequest(params.serverName, params.url)
+      if (!request) return unsupported()
+      const acpId = this.client.request('elicitation/create', {
+        sessionId, ...request.params
+      }, async response => {
+        if ('error' in response) return unsupported()
+        const action = await request.answer((response.result as Wire) ?? {})
+        if (this.pending.get(id) !== acpId) return
+        if (!action) return unsupported()
+        this.pending.delete(id)
+        this.server.reply(id, { action, content: null, _meta: null })
+      })
+      this.pending.set(id, acpId)
+      return
+    }
+
     const toolCallId = params.itemId
     if (method === 'item/tool/requestUserInput') {
       const questions: Wire[] = params.questions
