@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto'
 import type { Wire } from '../shared-server/connect'
-import { extractToolInfo, extractUserText, interactionKey } from './tools'
+import { extractPlanEntries, extractToolInfo, extractUserText, interactionKey } from './tools'
 import { inlineImage } from '@tctony/acp-core/local-image'
 
 const SKIP_STEP_TYPES = new Set([
@@ -57,6 +57,7 @@ export function createStepTracker(v2 = false, baseDir?: string) {
       errorText: '',
       toolEmitted: false,
       toolSig: '',
+      planSig: '',
       waitingKey: null as string | null
     }
   }
@@ -237,6 +238,17 @@ export function createStepTracker(v2 = false, baseDir?: string) {
         if (tool.content) payload.content = tool.content
         if (tool.locations) payload.locations = tool.locations
         updates.push(payload)
+      }
+    }
+
+    if (step.status === 'CORTEX_STEP_STATUS_DONE') {
+      const entries = extractPlanEntries(step)
+      if (entries) {
+        const planSig = JSON.stringify(entries)
+        if (planSig !== st.planSig) {
+          st.planSig = planSig
+          if (!seedOnly) updates.push({ sessionUpdate: 'plan', entries })
+        }
       }
     }
 

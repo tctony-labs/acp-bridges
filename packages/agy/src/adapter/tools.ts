@@ -245,6 +245,40 @@ function stepMarker(status?: string) {
   }
 }
 
+function mapPlanStatus(status?: string) {
+  switch (status) {
+    case 'done':
+    case 'completed':
+      return 'completed'
+    case 'in_progress':
+    case 'inprogress':
+      return 'in_progress'
+    case 'failed':
+      return 'failed'
+    case 'skipped':
+      return 'completed'
+    default:
+      return 'pending'
+  }
+}
+
+export function extractPlanEntries(step: Wire) {
+  const name = step?.metadata?.toolCall?.name
+  if (typeof name !== 'string' || name.trim().toLowerCase() !== 'update_steps') return null
+  const { args } = parseToolArgs(step)
+  const steps = parseStepList(args.steps)
+  if (!steps.length) return null
+  return steps.map(item => {
+    const rawStatus = typeof item.status === 'string' ? item.status.trim().toLowerCase() : ''
+    const title = inlineText(item.title)
+    return {
+      content: rawStatus === 'skipped' ? title + ' (skipped)' : title,
+      priority: 'medium',
+      status: mapPlanStatus(rawStatus)
+    }
+  })
+}
+
 const READ_PATH_KEYS = [
   'Path', 'path', 'AbsolutePath', 'absolutePath', 'FilePath',
   'filePath', 'file_path', 'AbsolutePathUri', 'absolutePathUri', 'uri'

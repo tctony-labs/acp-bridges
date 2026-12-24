@@ -180,6 +180,17 @@ test('maps generic tool calls to ACP kind, argument titles, locations, and summa
     byId['t-steps'].content[0].content.text,
     '- [x] Inspect payloads\n- [>] Fix generic mapping\n- [ ] Run tests'
   )
+  assert.deepEqual(
+    msg.result.updates.filter(u => u.sessionUpdate === 'plan'),
+    [{
+      sessionUpdate: 'plan',
+      entries: [
+        { content: 'Inspect payloads', priority: 'medium', status: 'completed' },
+        { content: 'Fix generic mapping', priority: 'medium', status: 'in_progress' },
+        { content: 'Run tests', priority: 'medium', status: 'pending' }
+      ]
+    }]
+  )
 
   assert.equal(byId['t-web'].kind, 'fetch')
   assert.equal(byId['t-web'].title, 'Search web: ACP ToolKind')
@@ -450,4 +461,111 @@ test('preserves multiline command approval titles, validates line numbers, and g
 
     server.sendStepsUpdate(conv, [], { status: 'CASCADE_RUN_STATUS_IDLE' })
     await a.readUntil(m => m.id === 21)
+  })
+
+test('emits ACP plan updates for completed update_steps across live, v2, load, and resume',
+  async t => {
+    const { client, server, until } = await fixture(t)
+    const a = client()
+    const { sessionId } = await a.open()
+    const conv = server.conversations.get(sessionId)
+
+    a.request(30, 'session/prompt', promptParams(sessionId, 'hold'))
+    await until(() => conv.steps.length === 1)
+
+    // Generating / running / failed / malformed / empty steps must not emit plan updates.
+    conv.steps.push(
+      genericStep('plan-1', 'update_steps', {
+        steps: [
+          { status: 'done', title: 'Inspect' },
+          { status: 'in_progress', title: 'Implement' }
+        ]
+      }, { status: running }),
+      genericStep('plan-err', 'update_steps', {
+        steps: [{ status: 'pending', title: 'Ignored failure' }]
+      }, { status: 'CORTEX_STEP_STATUS_ERROR' }),
+      genericStep('plan-bad', 'update_steps', '{"steps":'),
+      genericStep('plan-empty', 'update_steps', { steps: [] })
+    )
+    server.sendStepsUpdate(conv, [1, 2, 3, 4])
+
+    // Completing plan-1 emits plan once; resending the same completed step does not duplicate it.
+    conv.steps[1] = genericStep('plan-1', 'update_steps', {
+      steps: [
+        { status: 'done', title: 'Inspect' },
+        { status: 'in_progress', title: 'Implement' },
+        { status: 'pending', title: 'Verify' }
+      ]
+    })
+    server.sendStepsUpdate(conv, [1])
+    server.sendStepsUpdate(conv, [1])
+
+    // A later update_steps step updates the plan and maps failed/skipped statuses cleanly.
+    conv.steps.push(genericStep('plan-2', 'update_steps', '{}', {
+      generic: {
+        args: {
+          steps: [
+            { status: 'done', title: 'Inspect' },
+            { status: 'skipped', title: 'Optional check' },
+            { status: 'failed', title: 'Verify' }
+          ]
+        }
+      }
+    }))
+    server.sendStepsUpdate(conv, [5], { status: 'CASCADE_RUN_STATUS_IDLE' })
+
+    const { seen } = await a.readUntil(m => m.id === 30)
+    const plans = seen.map(m => m.params?.update).filter(u => u?.sessionUpdate === 'plan')
+    assert.deepEqual(plans, [
+      {
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Inspect', priority: 'medium', status: 'completed' },
+          { content: 'Implement', priority: 'medium', status: 'in_progress' },
+          { content: 'Verify', priority: 'medium', status: 'pending' }
+        ]
+      },
+      {
+        sessionUpdate: 'plan',
+        entries: [
+          { content: 'Inspect', priority: 'medium', status: 'completed' },
+          { content: 'Optional check (skipped)', priority: 'medium', status: 'completed' },
+          { content: 'Verify', priority: 'medium', status: 'failed' }
+        ]
+      }
+    ])
+
+    // v2 resume without replay suppresses historical plans, while new completed update_steps emits.
+    const b = client()
+    b.request(39, 'initialize', { protocolVersion: 2, info: { name: 'test' }, capabilities: {} })
+    assert.equal((await b.readUntil(m => m.id === 39)).msg.result.protocolVersion, 2)
+    b.request(40, 'session/resume', { sessionId })
+    const resumed = await b.readUntil(m => m.id === 40)
+    const resumedPlans = resumed.seen
+      .map(m => m.params?.update)
+      .filter(u => u?.sessionUpdate === 'plan')
+    assert.deepEqual(resumedPlans, [])
+
+    conv.steps.push(genericStep('plan-3', 'update_steps', {
+      steps: [{ status: 'done', title: 'All set' }]
+    }))
+    server.sendStepsUpdate(conv, [6])
+    const livePlan = (await b.readUntil(m => m.params?.update?.sessionUpdate === 'plan')).msg
+    assert.deepEqual(livePlan.params.update, {
+      sessionUpdate: 'plan',
+      entries: [{ content: 'All set', priority: 'medium', status: 'completed' }]
+    })
+
+    // v1 session/load replays completed plans in order.
+    const c = client()
+    await c.handshake()
+    c.request(50, 'session/load', { sessionId, cwd: conv.cwd, mcpServers: [] })
+    const loaded = await c.readUntil(m => m.id === 50)
+    const loadedPlans = loaded.seen
+      .map(m => m.params?.update)
+      .filter(u => u?.sessionUpdate === 'plan')
+    assert.equal(loadedPlans.length, 3)
+    assert.deepEqual(loadedPlans[2].entries, [
+      { content: 'All set', priority: 'medium', status: 'completed' }
+    ])
   })
