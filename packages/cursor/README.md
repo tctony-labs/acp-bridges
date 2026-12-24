@@ -97,6 +97,7 @@ Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-con
 - 追加消息收到投递确认后才返回 `injected`。如果消息错过当前回合（`queuedForNextTurn`），适配器会等原回合正常结束后返回 `promptRequired`，Agent Shell 随即自动发起下一轮。其他客户端需要自行按普通消息发送一次。若 Cursor 已为消息创建新回合，适配器返回 `startedNewTurn`，客户端无需重发。
 - v2 的 `session/prompt` 支持 `idempotencyKey`。恢复会话时，适配器从服务快照的近期消息 ID 和本次回放的历史中识别已发送的请求。早于快照且没有回放的消息、两个客户端同时首次发送的请求均无法保证去重。
 - 通过 `session/push` 或 v2 更新跟随外部回合。连续的文本分片共用消息 ID，工具调用、思考或用户消息之后的回复另起一条，避免总结被追加到前面的进度消息中。
+- 通过 `_session/background` 推送运行中的后台 Shell 和子 Agent，排队中的任务不显示。支持该扩展的客户端可对 `canStop` 为真的任务发送 `_session/background/stop`，传入 `sessionId` 和 `taskId` 单独停止。前台对话可以继续，重新连接后按服务快照恢复。
 - 工具活动、文字、思考和用户图片可以回放，部分历史工具仅有摘要。超过单页大小的回合会分批读取。读取不完整时显示 `[History unavailable]`，继续回放可用内容。
 - 问答由 `elicitation/create` 展示，另一端答复后撤回对应请求。
 - 新建和分叉时用 `additionalDirectories` 指定工作区。加载或恢复时，额外目录仅用于当前连接的技能发现、提示上下文和权限请求，不改变会话保存的工作区。只读模式不会申请写入权限。`workspace` 模式会请求额外可写路径，2.0.25 实测 Shell 仍可能拒绝写入。支持文本型 `systemPrompt` 追加。非空 `mcpServers` 覆盖会被拒绝。

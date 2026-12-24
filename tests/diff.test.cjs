@@ -5,7 +5,10 @@ const { compare } = require('./harness/compare.cjs')
 
 test('matches the shared agy bridge on both ACP and Connect streams', async t => {
   const frames = await record(t)
-  // Keep the recorded shared bridge transcript intact apart from the new login hint.
+  // Check the extensions separately to preserve the recorded transcript.
+  const meta = frames.find(frame => frame.receive?.result?.agentInfo).receive.result._meta
+  assert.deepEqual(meta.backgroundTasks, { supported: true })
+  delete meta.backgroundTasks
   for (const frame of frames) {
     const commands = frame.receive?.params?.update?.availableCommands
     const mcp = commands?.find(command => command.name === 'mcp')

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./background": "./src/acp/background.ts",
     "./acp": "./src/acp/connection.ts",
     "./local-image": "./src/acp/local-image.ts",
     "./mcp-auth": "./src/acp/mcp-auth.ts",

@@ -145,7 +145,10 @@ export class Adapter {
     }
     const common = {
       protocolVersion: this.version, authMethods: authMethods(this.version, this.capabilities),
-      _meta: { steering: { supported: true }, sessionRead: { supported: true } }
+      _meta: {
+        steering: { supported: true }, sessionRead: { supported: true },
+        backgroundTasks: { supported: true }
+      }
     }
     setImmediate(() => {
       if (!this.closed) void this.auth.status(true).catch(() => {
@@ -261,6 +264,7 @@ export class Adapter {
           session.update({ sessionUpdate: 'available_commands_update', availableCommands })
         }
         for (const frame of queue) session.event(frame)
+        if (restore) void session.refreshTerminals()
       })
       return { result: {
         ...(!restore && { sessionId: id }), ...options.setup(),
@@ -353,6 +357,7 @@ export class Adapter {
         case 'session/cancel':
           await session.cancel()
           return { result: {} }
+        case '_session/background/stop': return await session.background.stop(p.taskId)
         case 'session/prompt': return await session.prompt(p.prompt, false, p.idempotencyKey)
         case '_session/steering': return await session.steer(p)
         case 'session/set_config_option':

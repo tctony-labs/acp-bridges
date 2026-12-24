@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { localImageLink } from '@tctony/acp-core/local-image'
+import { BackgroundTasks, type BackgroundTask } from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
 import type { AppServer, Wire } from '../app-server/client'
 import { Commands, parseCommand } from './commands'
@@ -20,6 +21,7 @@ const promptRequired = { result: { outcome: 'promptRequired', reason: 'noRunning
 
 export class Session {
   private imageQueue?: Wire[]
+  readonly background: BackgroundTasks
   private push: Push
   private deferring = false
   private forms: Interactions
@@ -37,6 +39,8 @@ export class Session {
   private pendingSteer?: Prompt['finish']
   private restoring = false
   private closed = false
+  private terminalTimer?: NodeJS.Timeout
+  private terminalRevision = 0
 
   constructor(
     readonly id: string,
@@ -52,6 +56,13 @@ export class Session {
     readonly autoTitle?: AutoTitle
   ) {
     this.push = new Push(client, id)
+    this.background = new BackgroundTasks(client, id, async task => {
+      const result = await server.call('thread/backgroundTerminals/terminate', {
+        threadId: id, processId: task.id
+      })
+      void this.refreshTerminals()
+      return result.terminated === true
+    })
     this.forms = new Interactions(id, client, server, forms, text => {
       void this.prompt([{ type: 'text', text }], true).then(response => {
         if ('error' in response) console.error('codex-acp: question answer not delivered')
@@ -61,6 +72,47 @@ export class Session {
 
   update(update: Wire) {
     void this.client.notify('session/update', { sessionId: this.id, update })
+  }
+
+  private clearTerminals() {
+    clearTimeout(this.terminalTimer)
+    this.terminalRevision++
+    this.background.replace([])
+  }
+
+  // The app-server list includes foreground exec calls. Only admit new entries
+  // between turns. While the next turn runs, keep checking older tasks for exit.
+  async refreshTerminals() {
+    if (this.closed) return
+    clearTimeout(this.terminalTimer)
+    const revision = ++this.terminalRevision
+    const tasks: BackgroundTask[] = []
+    try {
+      let cursor: string | undefined
+      do {
+        const page = await this.server.call('thread/backgroundTerminals/list', {
+          threadId: this.id, cursor
+        })
+        if (revision !== this.terminalRevision) return
+        for (const item of page.data) {
+          if (!item.processId) continue
+          if (this.turn && !this.background.current.some(task =>
+            task.id === item.processId && task.toolCallId === item.itemId)) continue
+          const name = item.command?.trim().split(/\s+/, 1)[0].split('/').pop()
+          const title = name && /^[\w.+-]+$/.test(name) ? name : 'Shell'
+          tasks.push({ id: item.processId, title, toolCallId: item.itemId, canStop: true })
+        }
+        cursor = page.nextCursor
+      } while (cursor)
+      this.background.replace(tasks)
+    } catch {
+      if (revision !== this.terminalRevision) return
+      this.background.replace([])
+      console.error('codex-acp: background terminal list unavailable')
+    }
+    if (this.background.current.length) {
+      this.terminalTimer = setTimeout(() => void this.refreshTerminals(), 2000)
+    }
   }
 
   async refreshCommands() {
@@ -206,6 +258,7 @@ export class Session {
   }
 
   suspend() {
+    this.clearTerminals()
     this.commands.cancelLogin()
     this.forms.close()
     this.imageQueue = undefined
@@ -252,6 +305,7 @@ export class Session {
     }
     const active = missed.find(turn => turn.id === this.turn)
     if (active) this.restoreQuestions(active)
+    void this.refreshTerminals()
   }
 
   event(frame: Wire) {
@@ -372,6 +426,7 @@ export class Session {
         }
         this.local = undefined
         this.turn = undefined
+        void this.refreshTerminals()
         this.finishCancellation()
         this.own.clear()
         break
@@ -527,6 +582,7 @@ export class Session {
   close() {
     this.commands.cancelLogin()
     this.closed = true
+    this.clearTerminals()
     this.autoTitle?.cancel()
     this.failInsertions()
     this.finishCancellation('Session disconnected')

@@ -567,6 +567,22 @@ function createFakeSharedServer(home, opts = {}) {
             metadata: { workspaces: conv.workspaces }
           })
         }
+        case 'ListBackgroundTasks': {
+          const tasks = [...conversations.values()].flatMap(conv =>
+            conv.steps.flatMap((step, stepIndex) =>
+              step.taskDetails && step.status === 'CORTEX_STEP_STATUS_RUNNING'
+                ? [{ conversationId: conv.id, task: { taskId: step.taskDetails.id, stepIndex } }]
+                : []))
+          return json(200, { tasks })
+        }
+        case 'CancelCascadeSteps': {
+          const conv = conversations.get(body.cascadeId)
+          for (const index of body.stepIndices) {
+            conv.steps[index].status = 'CORTEX_STEP_STATUS_CANCELED'
+          }
+          sendStepsUpdate(conv, body.stepIndices)
+          return json(200, {})
+        }
         case 'GetCascadeTrajectorySteps': {
           const conv = conversations.get(body.cascadeId)
           if (!conv) return json(404, { code: 'not_found', message: 'Conversation not found' })

@@ -1,6 +1,7 @@
 import { hash, randomUUID } from 'node:crypto'
 import { setImmediate as yieldToClient, setTimeout as delay } from 'node:timers/promises'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { BackgroundTasks, type BackgroundTask } from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
 import type { Wire } from '../shared-server/connect'
 import type { SharedServer } from '../shared-server/discovery'
@@ -36,8 +37,10 @@ export async function rename(
 
 export class Session {
   private lifetime = new AbortController()
+  readonly background: BackgroundTasks
   private push: Push
   private pending = new Map<string, number>()
+  private detached = new Map<number, BackgroundTask>()
   private tracker
   private keyed = new Map<string, Promise<Response>>()
   private insertions = new Map<string, Prompt['finish']>()
@@ -69,6 +72,18 @@ export class Session {
   ) {
     this.tracker = createStepTracker(v2)
     this.push = new Push(client, id)
+    this.background = new BackgroundTasks(client, id, async task => {
+      // The cancel API takes a step index. Recheck it against the live server
+      // list, which covers all conversations and can change on rewind.
+      const { tasks = [] } = await server.call('ListBackgroundTasks')
+      const entry = tasks.find((row: Wire) =>
+        row.conversationId === id && row.task?.taskId === task.id)
+      if (!entry || this.lifetime.signal.aborted) return false
+      const index = entry.task.stepIndex ?? 0
+      if (this.detached.get(index)?.id !== task.id) return false
+      await server.call('CancelCascadeSteps', { cascadeId: id, stepIndices: [index] })
+      return true
+    })
     this.selection = { ...catalog.resolveInitialSelection(), mode }
   }
 
@@ -294,6 +309,8 @@ export class Session {
         }
       } catch {
         if (signal.aborted) return
+        this.detached.clear()
+        this.background.replace([])
         if (this.v2 && this.state !== 'unknown') {
           this.state = 'unknown'
           this.update({ sessionUpdate: 'state_update', state: 'unknown', background: [] })
@@ -327,6 +344,7 @@ export class Session {
     if (trajectory && this.trajectory && this.trajectory !== trajectory) {
       this.withdrawAll()
       this.tracker = createStepTracker(this.v2)
+      this.detached.clear()
       this.length = 0
     }
     if (trajectory) this.trajectory = trajectory
@@ -372,8 +390,19 @@ export class Session {
     }
     const updates: Wire[] = []
     const interactions: Interaction[] = []
+    if (snapshot) this.detached.clear()
     const waiting = new Set<string>()
     for (const { step, index } of entries) {
+      const task = step.taskDetails
+      const detached = this.detached.has(index) || !!task?.movedToBackgroundAt
+      if (task?.id && task.movedToBackgroundAt && step.status === 'CORTEX_STEP_STATUS_RUNNING') {
+        this.detached.set(index, {
+          id: task.id, title: task.title || 'Task',
+          toolCallId: step.metadata?.toolCall?.id || 'step-' + index, canStop: true
+        })
+      } else {
+        this.detached.delete(index)
+      }
       this.local?.usage.record(index, step.metadata?.modelUsage)
       const messageId = step.userInput?.clientMessageId
       const own = this.own.has(messageId)
@@ -400,7 +429,7 @@ export class Session {
         }
         if (step.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') compact.status = 'failed'
       }
-      if (this.local && (own || index >= (compact?.from ?? this.length))) {
+      if (!detached && this.local && (own || index >= (compact?.from ?? this.length))) {
         this.local.started = true
         if (
           ['CORTEX_STEP_STATUS_CANCELED', 'CORTEX_STEP_STATUS_INTERRUPTED'].includes(step.status)
@@ -414,6 +443,7 @@ export class Session {
       if (diff.interactionNeeded) interactions.push(diff.interactionNeeded)
       if (step.status === 'CORTEX_STEP_STATUS_WAITING') waiting.add(String(index))
     }
+    this.background.replace([...this.detached.values()])
     if (!this.running) updates.push(...this.tracker.interruptCheckpoints())
     if (snapshot && batch && total === entries.length) {
       for (const key of this.pending.keys()) {

@@ -45,6 +45,12 @@ If you steer a message in Agent Shell while cancellation is in progress, the ada
 
 The adapter uses the shared server’s configuration. Process-level overrides, custom gateway changes and per-client MCP server configurations are unsupported.
 
+## Background terminals
+
+The app-server terminal list can include foreground commands. The adapter identifies new background terminals when a turn ends or an idle conversation reopens. While any remain, it checks for exits every two seconds, including during later turns.
+
+Clients receive the running list through `_session/background`. Send `_session/background/stop` with `sessionId` and `taskId` to terminate one terminal without interrupting the current turn. This requires the app-server's experimental `thread/backgroundTerminals/list` and `thread/backgroundTerminals/terminate` methods.
+
 ## MCP sign-in
 
 Use `/mcp` to check connection and authentication status. Run `/mcp login <name>` to open the system browser for an existing OAuth server. The adapter waits up to five minutes for the app-server to confirm that login for the current thread. Cancelling stops the local wait. Use `/mcp reconnect` to reload the configuration separately.

@@ -126,6 +126,7 @@ Cursor 对超过历史分页大小的回合，用 `GetSessionBlobs` 每批最多
 | 优先级 | 目标行为 | Codex | Antigravity | Cursor | 验收条件 |
 | --- | --- | --- | --- | --- | --- |
 | P0 | 显示工具调用和结果 | 支持 | 支持 | 按调用 ID 关联开始、更新和结果 | 用同一调用 ID 关联开始和结束，迟到的结果不重开已结束回合 |
+| P1 | 显示运行中的后台任务并单独停止 | 回合结束或空闲恢复时查询存活终端，按进程 ID 停止 | 跟踪已转入后台的运行步骤，按任务 ID 核对后停止对应步骤 | 订阅运行中的 Shell 和子 Agent，服务允许时可按项停止 | 长时间运行的前台命令仍显示在前台。后台任务跨回合保留，结束后消失。停止一项不打断前台或其他任务 |
 | P1 | 实时展示终端输出 | 终端事件和输出增量 | 工具文本快照 | Shell 的 stdout、stderr 和完成结果 | 长命令完成前可见输出，结束时有退出状态，回放不重复输出 |
 | P1 | 展示文件改动 | 原始变更数据 | 文件定位和描述或增删统计 | 文件路径、编辑结果和服务返回的差异文本 | 能定位所改文件，区分成功与失败 |
 | P2 | 展示结构化计划 | `plan` 更新 | 未实现，**不处理** | 从完成的待办工具调用生成 `plan` | 保留步骤顺序，更新各步状态，不把计划变更混入回复正文 |
@@ -143,6 +144,14 @@ Cursor 对超过历史分页大小的回合，用 `GetSessionBlobs` 每批最多
 Cursor 使用 Grok Build 2.0.25 的运行时规则检查接口处理联网审批。只对本端发起且服务接受权限设置的回合自动放行。明确拒绝优先，要求人工复核的请求不走客户端的自动批准。无法识别的专用交互、管理员设置和需要客户端执行的计划保存、云环境配置或代码托管连接仍需在官方终端处理。
 
 已用模拟服务从 ACP v1 和 v2 验证联网审批、撤回、拒绝、取消、重连、失败和追加消息。另用本机 macOS 2.0.25 的真实规则引擎和模拟服务验证普通搜索放行、搜索词拒绝和指定域名人工复核，未触发真实模型联网。
+
+### 后台任务
+
+三个适配器通过 `initialize` 的 `_meta.backgroundTasks.supported` 声明扩展。ACP v1 和 v2 均在运行列表变化时发送 `_session/background`，其中 `sessionId` 标识会话，`tasks` 是当前完整列表。每项包含 `id`、`title`、`canStop` 和可选的 `toolCallId`。支持该扩展的 Agent Shell 配置在输入框上方分别显示 `Running` 和 `Background`，按工具调用 ID 避免重复。前台显示阈值不影响后台判断。
+
+有 `Stop` 的任务可以用 `_session/background/stop` 传入 `sessionId` 和 `taskId` 单独停止。任务消失以新的列表为准。停止失败不会退回到取消整个回合，也不会发送模型消息。
+
+已在真实 Antigravity 1.6.4 会话核对转后台和完成记录，并验证 Codex 0.179.0 的终端查询和 Grok Build 2.0.25 的后台订阅可用。非空任务列表的变化和单项停止通过模拟服务验证。另用独立 Emacs 连接本地构建的 Antigravity 适配器和模拟服务，验证恢复、点击停止、移除提示和保留草稿。
 
 ### MCP 登录
 
@@ -246,5 +255,6 @@ Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占�
 | Codex | [协议与共享会话](tests/codex.test.cjs) · [断线恢复和模型切换](tests/codex-reconnect.test.cjs) · [图片和内嵌资源（模拟服务）](tests/codex-images.test.cjs) · [命令](tests/codex-commands.test.cjs) · [事件与用量](tests/codex-events.test.cjs) · [额度与重置时间](tests/codex-usage.test.cjs) · [标题](tests/codex-title.test.cjs) · [联网审批](tests/codex-approvals.test.cjs) |
 | Antigravity | [会话与配置](tests/agy.test.cjs) · [只读查询与改名](tests/agy-session.test.cjs) · [v2 状态、回放与重试](tests/agy-v2.test.cjs) · [模型恢复、技能、压缩和 MCP](tests/agy-commands.test.cjs) · [跨端交互](tests/shared.test.cjs) · [取消、追加消息和断线问答（模拟服务）](tests/agy-recovery.test.cjs) · [回合统计和额度](tests/agy-usage.test.cjs) · [图片](tests/agy-input.test.cjs) · [联网审批](tests/agy-interactions.test.cjs) |
 | Cursor | [服务与额度](tests/cursor-daemon.test.cjs) · [后台远控](tests/cursor-remote.test.cjs) · [模型、权限和输入](tests/cursor.test.cjs) · [事件、追加与问答](tests/cursor-events.test.cjs) · [工具审批](tests/cursor-approvals.test.cjs) · [历史和重连](tests/cursor-history.test.cjs) · [命令](tests/cursor-commands.test.cjs) · [真实服务](scripts/cursor-smoke.cjs) |
+| 后台任务 | [Codex](tests/codex-background.test.cjs) · [Antigravity](tests/agy-background.test.cjs) · [Cursor](tests/cursor-background.test.cjs) |
 | MCP 登录 | [Codex](tests/codex-mcp.test.cjs) · [Antigravity](tests/agy-mcp.test.cjs) · [Cursor](tests/cursor-mcp.test.cjs) |
 | 独立安装 | [Codex](tests/codex-pack.test.cjs) · [Antigravity](tests/pack.test.cjs) · [Cursor](tests/cursor-pack.test.cjs) |

@@ -28,7 +28,8 @@ for (const version of [1, 2]) {
     const init = await a.request('initialize', initialize(version))
     assert.equal(init.result.protocolVersion, version)
     assert.deepEqual(init.result.authMethods, result(101).authMethods)
-    assert.deepEqual(init.result._meta, result(101)._meta)
+    assert.deepEqual(init.result._meta, { ...result(101)._meta,
+      backgroundTasks: { supported: true } })
     await a.wait(() => a.frames.some(f => f.method === 'auth/status_update'))
     assert.deepEqual(a.frames.slice(1), frames.slice(1, 3))
     assert.deepEqual(await a.request('no/such'), frames.find(f => f.id === 102))

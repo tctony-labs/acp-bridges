@@ -42,7 +42,10 @@ export class Adapter {
     this.forms = Boolean(capabilities?.elicitation?.form)
     this.initialized = true
     const info = { name: 'agy-shared-server', version: endpoint.version || '1.6.1' }
-    const _meta = { steering: { supported: true }, sessionRead: { supported: true } }
+    const _meta = {
+      steering: { supported: true }, sessionRead: { supported: true },
+      backgroundTasks: { supported: true }
+    }
     const session = { fork: {}, title: {}, options: {} }
     return { result: this.v2 ? {
       protocolVersion: 2, info, _meta,
@@ -247,6 +250,7 @@ export class Adapter {
         return failure(this.v2 ? -32002 : -32000, 'Session unavailable')
       }
       switch (method) {
+        case '_session/background/stop': return await session.background.stop(params.taskId)
         case 'session/prompt':
           return await session.prompt(params.prompt, false, params.idempotencyKey)
         case '_session/steering':

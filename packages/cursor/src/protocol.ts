@@ -50,7 +50,10 @@ export class Adapter {
       delete: {}, additionalDirectories: {}, fork: {}, options: {}, title: {}, systemPrompt: {}
     }
     const auth = { name: 'Use existing Cursor login' }
-    const common = { _meta: { steering: { supported: true }, sessionRead: { supported: true } } }
+    const common = { _meta: {
+      steering: { supported: true }, sessionRead: { supported: true },
+      backgroundTasks: { supported: true }
+    } }
     return { result: this.v2 ? {
       ...common, protocolVersion: 2, info,
       authMethods: [{ ...auth, type: 'agent', methodId: 'cursor_login' }],
@@ -255,6 +258,7 @@ export class Adapter {
         case 'session/cancel':
           await session.cancel()
           return { result: {} }
+        case '_session/background/stop': return await session.background.stop(params.taskId)
         case '_session/steering':
         case 'session/prompt': return await session.prompt(params, method === '_session/steering')
         case 'session/set_config_option': return await session.select(params.configId, params.value)

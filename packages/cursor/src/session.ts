@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
+import { BackgroundTasks } from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
 import { Account, configurePermissions } from './account'
 import { Commands } from './commands'
@@ -27,6 +28,7 @@ function usage(value?: Wire) {
 }
 
 export class Session {
+  readonly background: BackgroundTasks
   private push: Push
   private interactions: Interactions
   private stream = new AbortController()
@@ -56,6 +58,10 @@ export class Session {
     forms: boolean, private pushEnabled: boolean,
     private systemPrompt: string | undefined, ruleRoots: string[], private lost: () => void) {
     this.push = new Push(client, id)
+    this.background = new BackgroundTasks(client, id, async task => {
+      const result = await host.call('AbortBackgroundWork', { sessionId: id, workId: task.id })
+      return result.aborted === true
+    })
     this.interactions = new Interactions(client, host, id, forms, cwd, ruleRoots, v2,
       () => {
         if (this.v2 && this.running && !this.stream.signal.aborted) this.state()
@@ -134,6 +140,11 @@ export class Session {
       }
       this.contextUpdate(first.conversationState)
       this.metadata(meta)
+      void this.watchBackground(signal).catch(() => {
+        if (signal.aborted) return
+        this.background.replace([])
+        console.error('cursor-acp: background work stream unavailable')
+      })
       void this.watchMetadata(signal).catch(() => {
         if (!signal.aborted) console.error('cursor-acp: live session metadata unavailable')
       })
@@ -169,6 +180,20 @@ export class Session {
       if (this.v2) this.state()
     } finally {
       clearTimeout(timeout)
+    }
+  }
+
+  private async watchBackground(signal: AbortSignal) {
+    const feed = this.host.watch('WatchSessionBackgroundWork', { sessionId: this.id }, signal)
+    for await (const event of feed) {
+      if (signal.aborted) return
+      const work: Wire[] = (event.snapshot ?? event.state)?.work ?? []
+      this.background.replace(work
+        .filter(item => item.id && item.state === 'AGENT_HOST_BACKGROUND_WORK_STATE_RUNNING')
+        .map(item => ({
+          id: item.id, canStop: item.hasAbort === true,
+          title: item.kind === 'AGENT_HOST_BACKGROUND_WORK_KIND_SUBAGENT' ? 'Subagent' : 'Shell'
+        })))
     }
   }
 
@@ -524,6 +549,7 @@ export class Session {
     this.login?.abort()
     if (this.compactionId) this.compaction('interrupted')
     this.stream.abort()
+    this.background.replace([])
     this.interactions.policy = undefined
     this.interactions.sync([])
     this.push.close()

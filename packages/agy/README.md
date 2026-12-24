@@ -41,6 +41,12 @@ The adapter uses the server's existing `oauth-personal` login. The server contro
 
 Loading or resuming a conversation restores the model and reasoning effort recorded in its latest user request with a model selection. If that model is unavailable or the history has no selection, the adapter uses the current default.
 
+## Background tasks
+
+Clients that support the `_session/background` extension can show a running task as soon as the Shared Server marks it as moved to the background. You can keep chatting while it runs. Reopening the conversation restores running tasks from the session snapshot.
+
+To stop one task, send `_session/background/stop` with `sessionId` and `taskId`. The adapter checks the session and step against the live task list before cancelling that step. The next snapshot reflects completion.
+
 ## ACP sessions
 
 - Preview default model, reasoning and mode choices with `session/options`. Use `session/set_config_option` to change a selection after opening.
