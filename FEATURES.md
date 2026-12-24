@@ -135,7 +135,19 @@ Cursor 对超过历史分页大小的回合，用 `GetSessionBlobs` 每批最多
 | P0 | 回答问题表单 | 按选项标签或文本回答 | 按选项 ID 或文本回答，提交失败后根据重连时的等待状态恢复问题 | 选项 ID 或自由文本，区分拒答 | [自填答案](#自填答案)只显示一个入口，答案归属正确，拒答与提交答案可区分 |
 | P0 | 回答多选问题 | 仅单选或文本（上游无多选） | 支持 | 支持，已通过真实双客户端验证 | 同一问题选择两项，服务收到两个选项 ID |
 | P2 | 转发通用表单 | **暂不支持** MCP 通用表单，仍支持 Codex 专用问答 | 转发 `elicitation` 表单 | MCP 表单，保留字段类型 | 保留上游表单的字段类型，提交和取消结果可区分 |
+| P1 | 回合内确认 MCP 登录 | URL 请求展示服务名和目标站点 | URL 请求展示服务名和目标站点 | `mcpAuthRequestQuery` 先征求同意，登录成功后才确认授权 | 使用独立表单，拒绝不打开浏览器，另一端处理后忽略迟到回答，普通工具的自动审批设置不代答登录 |
 | P0 | 跨端撤回待处理请求 | 支持 | 支持 | 按交互 ID 撤回，忽略迟到回答 | 另一端处理后只撤回对应请求，忽略迟到的回答，其他请求仍可处理 |
+
+### MCP 登录
+
+用 `/mcp` 查看已有服务，再用 `/mcp login <名称>` 登录。Cursor 也接受列表中的标识。登录不会添加或启用服务，不会代替用户批准未受信任的服务。手动登录最多等待约 5 分钟。取消等待后，已打开的浏览器页面仍可能完成授权。
+
+回合内登录需要客户端支持 `elicitation.form`。在 Agent Shell 中，默认选项是拒绝，明确选择登录才会打开系统浏览器。适配器仅打开 HTTPS 地址，设置 `NO_BROWSER` 后不打开。表单不包含授权链接的路径、查询参数或凭据。不支持表单时，待处理请求留给其他客户端。
+
+- **Cursor** 等待 agent-host 的登录结果。登录失败时向原回合返回拒绝。ACP v2 在运行中手动登录时仍可接收回复，取消该登录不会中断原回合。
+- **Codex 和 Antigravity** 的回合内 URL 请求只确认用户是否同意访问页面。成功打开页面后回传接受，认证结果由服务端判断。用户仍需在浏览器完成授权。
+
+上游接口按 Codex 0.179.0 源码、Antigravity 1.6.3 协议定义和 Grok Build 2.0.25 核对。隔离的 Cursor agent-host 实测了服务不存在时的失败响应。三个适配器的登录成功、拒绝、撤回或取消路径使用模拟服务和模拟浏览器验证。独立 Emacs 验证了表单默认拒绝和主动选择登录。尚未使用真实账号完成 OAuth 授权。
 
 ### 自填答案
 
@@ -196,6 +208,7 @@ Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占�
 | P2 | 切换计划模式 `/plan` | 支持 | 可通过配置切换，**不处理** `/plan` 命令 | 支持切换 | 连续执行两次恢复原模式，客户端选项与后续请求同步 |
 | P2 | 重命名 `/rename` | 支持 | 支持 | 支持，更新共享标题 | 更新共享标题，不创建回合，缺少标题时不改名 |
 | P2 | 查看和重连 MCP 服务 | `/mcp`、`/mcp reconnect` | `/mcp` 只读，`/mcp reconnect` 刷新共享服务并查询状态 | 支持查询、按标识重载或全部重载 | 查看只读取状态，明确请求重连后才重新加载并返回最新状态 |
+| P1 | 登录已有 MCP 服务 `/mcp login <名称>` | 按线程和登录 ID 等待完成通知 | 浏览器回跳后检查令牌或连接状态，粘贴授权码需使用官方客户端 | 按会话请求登录，支持名称或唯一标识 | 不启动模型回合，区分打开页面和登录成功，失败不输出授权链接，取消后停止等待 |
 | P1 | 压缩上下文 `/compact` | 支持 | 使用共享服务的压缩命令，按检查点状态确认结果 | 原生 `summarizeAction`，跟踪回合结束状态 | 调用共享服务的压缩操作，能跟踪完成、失败和取消 |
 | P2 | 发起代码审查 | `/review`、`/review-branch`、`/review-commit` | 未实现，**不处理** | 不处理 | 分别核对工作区、分支和提交目标，参数不完整时不启动审查 |
 | P2 | 管理持续目标 `/goal` | 支持 | 未实现，**不处理** | 不处理 | 设置、暂停、恢复和清除均更新对应会话的目标 |
@@ -226,4 +239,5 @@ Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占�
 | Codex | [协议与共享会话](tests/codex.test.cjs) · [断线恢复和模型切换](tests/codex-reconnect.test.cjs) · [图片和内嵌资源（模拟服务）](tests/codex-images.test.cjs) · [命令](tests/codex-commands.test.cjs) · [事件与用量](tests/codex-events.test.cjs) · [额度与重置时间](tests/codex-usage.test.cjs) · [标题](tests/codex-title.test.cjs) · [联网审批](tests/codex-approvals.test.cjs) |
 | Antigravity | [会话与配置](tests/agy.test.cjs) · [只读查询与改名](tests/agy-session.test.cjs) · [v2 状态、回放与重试](tests/agy-v2.test.cjs) · [模型恢复、技能、压缩和 MCP](tests/agy-commands.test.cjs) · [跨端交互](tests/shared.test.cjs) · [取消、追加消息和断线问答（模拟服务）](tests/agy-recovery.test.cjs) · [回合统计和额度](tests/agy-usage.test.cjs) · [图片](tests/agy-input.test.cjs) · [联网审批](tests/agy-interactions.test.cjs) |
 | Cursor | [服务与额度](tests/cursor-daemon.test.cjs) · [后台远控](tests/cursor-remote.test.cjs) · [模型、权限和输入](tests/cursor.test.cjs) · [事件、追加与问答](tests/cursor-events.test.cjs) · [历史和重连](tests/cursor-history.test.cjs) · [命令](tests/cursor-commands.test.cjs) · [真实服务](scripts/cursor-smoke.cjs) |
+| MCP 登录 | [Codex](tests/codex-mcp.test.cjs) · [Antigravity](tests/agy-mcp.test.cjs) · [Cursor](tests/cursor-mcp.test.cjs) |
 | 独立安装 | [Codex](tests/codex-pack.test.cjs) · [Antigravity](tests/pack.test.cjs) · [Cursor](tests/cursor-pack.test.cjs) |

@@ -89,7 +89,7 @@ test('Codex URL requests need a deliberate choice and can be withdrawn', async t
   assert.doesNotMatch(JSON.stringify(a.frames) + a.stderr(), /private-value/)
 })
 
-test('Codex handles completion before the login RPC returns and stops on session close', async t => {
+test('Codex handles early MCP login completion and stops waiting on session close', async t => {
   const { a, opened, send } = await setup(t, 1)
   a.results[login] = ({ id }, rpc) => {
     a.notify(completed, { name: 'demo', loginId: 'early', success: true })
