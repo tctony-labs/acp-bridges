@@ -261,3 +261,28 @@ test('v2 rejects unsupported mixed content and reports checkpoint failures after
       }
     }
   })
+
+test('v2 shows an automatic checkpoint failure without failing the continuing turn', async t => {
+  const { client, home, server } = await fixture(t)
+  const a = client()
+  const sessionId = await open(a, home)
+  a.request(12, 'session/prompt', promptParams(sessionId, 'hold'))
+  await response(a, 12)
+  const conv = server.conversations.get(sessionId)
+  const step = { type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'CORTEX_STEP_STATUS_RUNNING' }
+  conv.steps.push(step)
+  server.sendStepsUpdate(conv, [1])
+  step.status = 'CORTEX_STEP_STATUS_ERROR'
+  server.sendStepsUpdate(conv, [1])
+  conv.steps.push({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: 'continued' }
+  })
+  server.sendStepsUpdate(conv, [2], { status: 'CASCADE_RUN_STATUS_IDLE' })
+  const { msg, seen } = await a.readUntil(state('idle'))
+  assert.equal(update(msg).stopReason, 'end_turn')
+  const tools = updates(seen).filter(u => u.toolCallId)
+  assert.deepEqual(tools.map(u => u.status), ['in_progress', 'failed'])
+  assert.ok(tools.every(u => u.sessionUpdate === 'tool_call_update'))
+  assert.equal(tools[0].toolCallId, tools[1].toolCallId)
+  assert.ok(updates(seen).some(u => u.content?.text === 'continued'))
+})

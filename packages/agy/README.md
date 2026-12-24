@@ -49,6 +49,8 @@ Loading or resuming a conversation restores the model and reasoning effort recor
 - A v2 `session/prompt` returns the user `messageId` on insertion. Follow `state_update` for progress and completion. Messages submitted during active work use the next model call.
 - Reuse the same v2 `idempotencyKey` only when retrying a submission. Concurrent retries through one adapter share the pending result. After reconnecting, deduplication depends on the Shared Server retaining the user step and its `clientMessageId`. Local command results are remembered only in the active session.
 
+Automatic compaction appears in tool activity when the Shared Server reports a conversation checkpoint. Intent-only checkpoints stay hidden. If the server only reports the final step, the editor shows the result without a progress phase.
+
 ## Commands and skills
 
 - Send `/rename New title` to rename the shared conversation.

@@ -7,7 +7,6 @@ const SKIP_STEP_TYPES = new Set([
   'CORTEX_STEP_TYPE_UNSPECIFIED',
   'CORTEX_STEP_TYPE_DUMMY',
   'CORTEX_STEP_TYPE_FINISH',
-  'CORTEX_STEP_TYPE_CHECKPOINT',
   'CORTEX_STEP_TYPE_CONFIG',
   'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE',
   'CORTEX_STEP_TYPE_CONVERSATION_HISTORY',
@@ -44,6 +43,7 @@ function newImages(input: Wire, emitted: Set<string>) {
 
 export function createStepTracker(v2 = false) {
   const states = new Map<number, ReturnType<typeof newState>>()
+  const activeCheckpoints = new Set<number>()
   let lastUsageKey = ''
 
   function newState() {
@@ -91,7 +91,8 @@ export function createStepTracker(v2 = false) {
       st.waitingKey = key
     }
 
-    if (SKIP_STEP_TYPES.has(type)) {
+    const checkpoint = type === 'CORTEX_STEP_TYPE_CHECKPOINT'
+    if (SKIP_STEP_TYPES.has(type) || (checkpoint && step.checkpoint?.intentOnly)) {
       return { updates, interactionNeeded, interactionResolved }
     }
 
@@ -191,6 +192,13 @@ export function createStepTracker(v2 = false) {
 
     // Tool call / progress step
     const tool = extractToolInfo(step, index)
+    if (checkpoint && tool.status === 'in_progress') {
+      // A resumed session can skip the start, and stale snapshots can repeat it.
+      if (seedOnly || st.toolEmitted) return { updates, interactionNeeded, interactionResolved }
+      activeCheckpoints.add(index)
+    } else if (checkpoint) {
+      activeCheckpoints.delete(index)
+    }
     const sig = JSON.stringify([
       tool.status,
       tool.title,
@@ -232,6 +240,16 @@ export function createStepTracker(v2 = false) {
     return { updates, interactionNeeded, interactionResolved }
   }
 
+  // Cancellation can go straight to idle without updating the checkpoint step.
+  function interruptCheckpoints() {
+    const updates: Wire[] = []
+    for (const index of activeCheckpoints) {
+      const step = { type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'CORTEX_STEP_STATUS_INTERRUPTED' }
+      updates.push(...diffStep(index, step, false, false).updates)
+    }
+    return updates
+  }
+
   function diffUsage(contextWindowUsage: Wire) {
     if (!contextWindowUsage) return null
     const used = Number(contextWindowUsage.estimatedTokensUsed)
@@ -249,5 +267,5 @@ export function createStepTracker(v2 = false) {
     if (state?.waitingKey === key) state.waitingKey = null
   }
 
-  return { diffStep, diffUsage, retryQuestion }
+  return { diffStep, diffUsage, retryQuestion, interruptCheckpoints }
 }

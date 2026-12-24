@@ -35,6 +35,8 @@ Each client starts its own adapter. If the control socket is missing or refuses 
 
 Agent Shell receives live external turns through `session/push`. Clients using ACP v2 receive session updates directly. Reopen a conversation to replay history or recover pending questions. Use an explicit cancel action to interrupt a turn.
 
+Context compaction appears in tool activity from the time Codex announces it. Codex can delay that announcement until the summary is ready. History and completion-only events retain the short “Context compacted.” message.
+
 If the shared server disconnects, the adapter reconnects, reopens saved conversations and fills in missing messages. It withdraws stale prompts and shows questions and approvals that are still pending. It never resends an interrupted task. If the server restarts before you send your first message, start a new session.
 
 When you switch models, the adapter keeps your reasoning effort if the new model supports it. Otherwise it uses the new model’s default.

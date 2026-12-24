@@ -110,3 +110,32 @@ for (const resolved of [false, true]) {
     assert.deepEqual(reply.responses[0].selectedOptionIds, ['b'])
   })
 }
+
+test('automatic checkpoints report progress and close on cancellation without a final step',
+  async t => {
+    const { a, server, sessionId, conv } = await running(t)
+    const checkpoint = {
+      type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'CORTEX_STEP_STATUS_GENERATING'
+    }
+    conv.steps.push({ ...checkpoint, checkpoint: { intentOnly: true } }, checkpoint)
+    server.sendStepsUpdate(conv, [1, 2])
+    server.sendStepsUpdate(conv, [2])
+    conv.steps[2] = { ...checkpoint, status: 'CORTEX_STEP_STATUS_DONE',
+      checkpoint: { sessionSummary: 'private' } }
+    server.sendStepsUpdate(conv, [2])
+    conv.steps.push(checkpoint)
+    server.sendStepsUpdate(conv, [3])
+    server.cancelExternally(sessionId)
+    const { msg, seen } = await a.readUntil(m => m.id === 10)
+    assert.equal(msg.result.stopReason, 'cancelled')
+    const tools = seen.map(m => m.params?.update).filter(u => u?.toolCallId)
+    assert.deepEqual(tools.map(u => [u.sessionUpdate, u.status]), [
+      ['tool_call', 'in_progress'], ['tool_call_update', 'completed'],
+      ['tool_call', 'in_progress'], ['tool_call_update', 'failed']
+    ])
+    assert.equal(tools[0].title, 'Compacting context')
+    assert.equal(tools[0].toolCallId, tools[1].toolCallId)
+    assert.equal(tools[2].toolCallId, tools[3].toolCallId)
+    assert.notEqual(tools[0].toolCallId, tools[2].toolCallId)
+    assert.doesNotMatch(JSON.stringify(seen), /private/)
+  })

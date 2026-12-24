@@ -109,3 +109,38 @@ test('history shows completed-only search, image and terminal output without a p
   assert.equal(tools[2].content[0].content.text, 'saved')
   assert.ok(!a.frames.some(f => f.method === 'session/push'))
 })
+
+for (const version of [1, 2]) {
+  test('Codex v' + version + ' tracks automatic compaction through interruption', async t => {
+    const a = await open(t, version)
+    const pending = a.request('session/prompt', { sessionId: threadId, prompt: user.content })
+    const req = await a.wait(() => a.backend.find(f => f.method === 'turn/start'))
+    a.notify('turn/started', { turn })
+    a.notify('item/started', { item: { ...user, clientId: req.params.clientUserMessageId } })
+    const item = { type: 'contextCompaction', id: 'first' }
+    a.notify('item/started', { item })
+    a.notify('item/started', { item })
+    a.notify('item/completed', { item })
+    a.notify('item/completed', { item })
+    a.notify('item/agentMessage/delta', { itemId: 'reply', delta: 'continued' })
+    const second = { ...item, id: 'second' }
+    a.notify('item/started', { item: second })
+    a.notify('turn/completed', { turn: { ...ended, status: 'interrupted' } })
+    a.notify('item/completed', { item: second })
+    a.notify('thread/tokenUsage/updated', { tokenUsage })
+    await a.wait(() => updates(a).some(u => u.sessionUpdate === 'usage_update'))
+    const response = await pending
+    const end = version === 1 ? response.result : updates(a).find(u => u.state === 'idle')
+    assert.equal(end.stopReason, 'cancelled')
+    const tools = updates(a).filter(u => u.toolCallId)
+    const start = version === 1 ? 'tool_call' : 'tool_call_update'
+    assert.deepEqual(tools.map(u => [u.toolCallId, u.sessionUpdate, u.status]), [
+      ['first', start, 'in_progress'], ['first', 'tool_call_update', 'completed'],
+      ['second', start, 'in_progress'], ['second', 'tool_call_update', 'failed']
+    ])
+    assert.equal(tools[0].title, 'Compacting context')
+    assert.deepEqual(updates(a).filter(u => u.sessionUpdate === 'agent_message_chunk')
+      .map(u => u.content.text), ['continued'])
+    assert.ok(!a.frames.some(f => f.method === 'session/push'))
+  })
+}

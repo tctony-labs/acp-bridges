@@ -80,6 +80,7 @@ Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-con
 支持 ACP v1 和 v2。通过 `session/list`、`session/load` 或 `session/resume` 找回本地历史，v2 使用 `session/resume` 的 `replayFrom` 指定回放。可以分叉、改名、归档和关闭会话。旧版官方 ACP 留下的会话需要先由当前 agent-host 读到。若旧窗口仍占用写入权，先关闭旧窗口再重试。2.0.25 可分叉同版官方 ACP 已保存的会话。更老的独立存储需要先迁移，适配器不会自动导入。
 
 - 模型、推理、快速模式和 `context` 选项取自服务的模型目录。模型没有相应参数时会省略该选项。`usage_update` 的 `used` 和 `size` 表示当前上下文用量和上限。回合结束时另行汇报服务提供的 Token 明细。
+- 自动压缩和 `/compact` 的进度在工具活动中显示。压缩结束后更新同一条活动，不展示摘要内容。上下文用量随服务的快照刷新。
 - 支持文本、内嵌资源和 PNG、JPEG、WebP、GIF 图片。运行中用 `_session/steering` 追加图文。使用 `session/cancel` 中断任务。
 - 追加消息收到投递确认后才返回 `injected`。如果消息错过当前回合（`queuedForNextTurn`），适配器会等原回合正常结束后返回 `promptRequired`，Agent Shell 随即自动发起下一轮。其他客户端需要自行按普通消息发送一次。若 Cursor 已为消息创建新回合，适配器返回 `startedNewTurn`，客户端无需重发。
 - v2 的 `session/prompt` 支持 `idempotencyKey`。恢复会话时，适配器从服务快照的近期消息 ID 和本次回放的历史中识别已发送的请求。早于快照且没有回放的消息、两个客户端同时首次发送的请求均无法保证去重。

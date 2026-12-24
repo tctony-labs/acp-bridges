@@ -378,3 +378,45 @@ test('steering keeps unsupported interactions blocked and preserves forms on can
     f.settle('turn')
     assert.equal((await next).result.stopReason, 'end_turn')
   })
+
+for (const version of [1, 2]) {
+  test('v' + version + ' tracks automatic compactions within one turn', async t => {
+    const f = await fixture(t)
+    const a = await f.open(version)
+    const pending = a.call('session/prompt', prompt(a.sessionId, 'go'))
+    await a.wait(() => f.requests('SendAction').length)
+    const tools = () => a.updates().filter(u => u.toolCallId)
+    f.delta({ textDelta: { text: 'before' } })
+    f.delta({ summaryStarted: { estimatedTokens: '256868', contextWindow: '300000' } })
+    f.delta({ summary: { summary: 'private' } })
+    f.delta({ summaryCompleted: {} })
+    f.event({ conversationState: { tokenDetails: { usedTokens: 17, maxTokens: 300 } } })
+    f.delta({ textDelta: { text: 'after' } })
+    f.delta({ summaryStarted: {} })
+    f.delta({ summaryCompleted: { failed: true, hookMessage: 'private' } })
+    f.delta({ summaryStarted: {} })
+    f.settle('turn', { outcome: 'AGENT_HOST_TURN_OUTCOME_INTERRUPTED' })
+    const response = await pending
+    const end = version === 1 ? response.result
+      : await a.wait(() => a.updates().find(u => u.stopReason))
+    assert.equal(end.stopReason, 'cancelled')
+    assert.deepEqual(tools().map(u => u.status), [
+      'in_progress', 'completed', 'in_progress', 'failed', 'in_progress', 'failed'
+    ])
+    const ids = new Set()
+    for (let i = 0; i < tools().length; i += 2) {
+      const [start, finish] = tools().slice(i)
+      assert.equal(start.sessionUpdate, version === 1 ? 'tool_call' : 'tool_call_update')
+      assert.equal(start.title, 'Compacting context')
+      assert.equal(finish.sessionUpdate, 'tool_call_update')
+      assert.equal(start.toolCallId, finish.toolCallId)
+      ids.add(start.toolCallId)
+    }
+    assert.equal(ids.size, 3)
+    const replies = a.updates().filter(u => u.sessionUpdate === 'agent_message_chunk')
+    assert.deepEqual(replies.map(u => u.content.text), ['before', 'after'])
+    assert.notEqual(replies[0].messageId, replies[1].messageId)
+    assert.ok(a.updates().some(u => u.sessionUpdate === 'usage_update' && u.used === 17))
+    assert.doesNotMatch(JSON.stringify(a.updates()), /private/)
+  })
+}

@@ -71,6 +71,15 @@ export function extractToolInfo(step: Wire, index: number) {
   const summary =
     typeof meta.toolSummary === 'string' && meta.toolSummary ? meta.toolSummary : ''
   const status = mapStepStatus(step?.status)
+  if (type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
+    const interrupted = step.status === 'CORTEX_STEP_STATUS_INTERRUPTED' ||
+      step.status === 'CORTEX_STEP_STATUS_CANCELED'
+    const title = interrupted ? 'Context compaction interrupted'
+      : status === 'completed' ? 'Context compacted'
+      : status === 'failed' ? 'Context compaction failed' : 'Compacting context'
+    return { toolCallId: 'checkpoint-' + index, kind: 'other', title,
+      status: status === 'pending' ? 'in_progress' : status }
+  }
   let kind = 'other'
   let title = summary
   let rawInput
