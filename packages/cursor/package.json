@@ -1,6 +1,6 @@
 {
   "name": "@tctony/cursor-acp",
-  "version": "0.1.1-rc.1",
+  "version": "0.1.1-rc.2",
   "description": "ACP adapter for the shared Cursor agent-host",
   "type": "module",
   "repository": {
