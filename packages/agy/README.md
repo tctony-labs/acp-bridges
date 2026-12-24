@@ -53,9 +53,12 @@ Loading or resuming a conversation restores the model and reasoning effort recor
 
 - Send `/rename New title` to rename the shared conversation.
 - Send `/mcp` to list MCP server names and states. Use `/mcp reconnect` to refresh the existing servers and check their state again.
+- Send `/mcp login <name>` to sign in to an existing server in the system browser. The adapter requests a redirect and checks the shared server for a new token or a ready connection for up to five minutes. Cancelling stops the wait. Paste-code flows require the official client.
 - Send `/skills` to refresh completions and list the skills available in this workspace.
 - Start a message with `/$skill-name` followed by your instructions to invoke a listed skill. Unknown names and paths remain plain text.
 - Send `/compact` to summarize the conversation when the Shared Server offers this command. You can cancel it like a regular turn. The adapter reports success only after the server completes a checkpoint.
+
+When an MCP server requests a URL during a turn, clients with form support show the server and destination origin. Only an explicit sign-in choice opens the HTTPS page. The reply tells the server whether you chose to visit the page. Complete authentication in the browser. Setting `NO_BROWSER` disables browser launch.
 
 ## Network approvals and unsupported requests
 

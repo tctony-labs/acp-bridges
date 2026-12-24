@@ -491,11 +491,15 @@ function createFakeSharedServer(home, opts = {}) {
           return json(200, defaultModels())
         case 'GetPermissionSettings':
           return json(200, { globalPreset: permissionPreset })
+        case 'StartMcpOAuthSignIn':
+          if (!opts.mcpLogin) return json(400, { code: 'invalid_argument', message: 'private' })
+          return json(200, opts.mcpLogin)
         case 'RefreshMcpServers':
           if (opts.failMcp) return json(500, { code: 'internal', message: 'private detail' })
           opts.refreshed = true
           return json(200, {})
         case 'GetMcpServerStates':
+          if (opts.mcpStates) return json(200, { states: opts.mcpStates })
           if (opts.refreshed && opts.mcpLoading) {
             opts.mcpLoading = false
             return json(200, { isLoading: true })

@@ -4,7 +4,7 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { Push } from '@tctony/acp-core/push'
 import type { Wire } from '../shared-server/connect'
 import type { SharedServer } from '../shared-server/discovery'
-import { Commands, mcpStatus } from './commands'
+import { Commands, mcpLogin, mcpStatus } from './commands'
 import { buildModelCatalog } from './config'
 import { createStepTracker } from './steps'
 import { buildInteractionReply, buildInteractionRequest } from './interactions'
@@ -55,6 +55,7 @@ export class Session {
   private usage?: { used: number; size: number }
   private selection
   private commands = new Commands()
+  private login?: AbortController
 
   constructor(
     readonly id: string,
@@ -76,7 +77,7 @@ export class Session {
   }
 
   get busy() {
-    return !!this.local || this.insertions.size > 0
+    return !!this.login || !!this.local || this.insertions.size > 0
   }
 
   update(update: object) {
@@ -431,19 +432,25 @@ export class Session {
       console.error('agy-acp: unsupported interaction (%s) at step %d', label, index)
       return
     }
-    const id = this.client.request(request.method, request.params, (response) => {
-      this.pending.delete(key)
+    const id = this.client.request(request.method, request.params, async response => {
       if ('error' in response) {
+        this.pending.delete(key)
         console.error('agy-acp: client could not handle interaction (%s)', label)
         return
       }
-      const interaction = buildInteractionReply(
-        step,
-        index,
-        this.trajectory,
-        response.result as Wire,
-        request.params.options
-      )
+      const result = response.result as Wire
+      let interaction
+      if (request.answerUrl) {
+        const action = await request.answerUrl(result ?? {})
+        if (this.pending.get(key) !== id) return
+        if (action) {
+          interaction = { trajectoryId: this.trajectory, stepIndex: index, elicitation: { action } }
+        }
+      } else {
+        interaction = buildInteractionReply(step, index, this.trajectory, result,
+          request.params.options)
+      }
+      this.pending.delete(key)
       if (!interaction) {
         console.error('agy-acp: invalid interaction reply ignored (%s)', label)
         return
@@ -510,7 +517,7 @@ export class Session {
   }
 
   private async submit(blocks: Wire[], steer: boolean, clientMessageId: string): Promise<Response> {
-    if (!steer && !this.v2 && (this.local || this.running)) {
+    if (this.login || (!steer && !this.v2 && (this.local || this.running))) {
       return failure(-32000, 'Session busy')
     }
     if (!Array.isArray(blocks)) return failure(-32602, 'Empty prompt')
@@ -538,8 +545,21 @@ export class Session {
         if ('error' in reply) return reply
         text = 'Session renamed to ' + reply.result.title
       } else if (name === 'mcp') {
-        if (arg && arg !== 'reconnect') return failure(-32602, 'Usage: /mcp [reconnect]')
-        text = await mcpStatus(this.server, arg === 'reconnect')
+        const serverName = arg && /^login\s+(\S+)$/.exec(arg)?.[1]
+        if (serverName) {
+          if (this.running || this.busy) return failure(-32000, 'Session busy')
+          this.login = new AbortController()
+          try {
+            text = await mcpLogin(this.server, serverName, this.login.signal)
+          } finally {
+            this.login = undefined
+          }
+        } else {
+          if (arg && arg !== 'reconnect') {
+            return failure(-32602, 'Usage: /mcp [login <name> | reconnect]')
+          }
+          text = await mcpStatus(this.server, arg === 'reconnect')
+        }
       } else if (arg) {
         return failure(-32602, 'This command takes no arguments')
       } else if (name === 'skills') {
@@ -623,6 +643,7 @@ export class Session {
   }
 
   async cancel() {
+    if (this.login) return this.login.abort()
     if (this.cancellation || (!this.busy && !this.running)) return
     const cancellation: Cancellation = {}
     this.cancellation = cancellation
@@ -656,6 +677,7 @@ export class Session {
   }
 
   close() {
+    this.login?.abort()
     this.lifetime.abort()
     this.dropInsertions()
     this.finishCancellation('Session closed. Follow-up not sent.')

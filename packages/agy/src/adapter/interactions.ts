@@ -1,3 +1,4 @@
+import { mcpUrlRequest } from '@tctony/acp-core/mcp-auth'
 import type { Wire } from '../shared-server/connect'
 import { extractToolInfo, interactionKey, uriToPath } from './tools'
 
@@ -78,6 +79,13 @@ export function buildInteractionRequest(
   const spec = req[kindKey]
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null
   const tool = extractToolInfo(step, index)
+
+  if (kindKey === 'elicitation' && spec.mode === 'url') {
+    const request = mcpUrlRequest(spec.serverName, spec.url)
+    if (!request) return null
+    const params: Wire = { sessionId, toolCallId: tool.toolCallId, ...request.params }
+    return { method: 'elicitation/create', params, answerUrl: request.answer }
+  }
 
   if (kindKey === 'askQuestion' || kindKey === 'elicitation') {
     const params: Wire = { sessionId, toolCallId: tool.toolCallId, mode: 'form' }
