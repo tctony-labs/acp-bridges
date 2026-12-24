@@ -7,6 +7,7 @@ import { chunk, input, tool, userUpdates } from './content'
 import { historyTurns } from './history'
 import { Host, HostError, type Wire } from './host'
 import { Interactions } from './interactions'
+import { login } from './mcp'
 import { Models } from './models'
 
 type Pending = { turnId?: string; finish: (response: Response) => void }
@@ -34,6 +35,7 @@ export class Session {
   private keyed = new Map<string, Promise<Response>>()
   private local?: Pending
   private sending?: Promise<void>
+  private login?: AbortController
   private cancelling?: string
   private steers = new Map<string, Steer>()
   private followUp?: (response: Response) => void
@@ -327,7 +329,7 @@ export class Session {
 
   private async submit(blocks: Wire[], steer: boolean, id?: string): Promise<Response> {
     const message = input(blocks, this.plan ? 3 : 1, id)
-    if (this.sending || (!steer && !this.v2 && (this.local || this.running))) {
+    if (this.login || this.sending || (!steer && !this.v2 && (this.local || this.running))) {
       return failure(-32000, 'Session busy')
     }
     if (steer && this.cancelling) {
@@ -361,16 +363,31 @@ export class Session {
     const { messageId } = message
     const sessionId = this.id
     let response: Response | Promise<Response> = { result: { messageId } }
+    const showCommand = (output: string) => {
+      if (this.v2) this.update(chunk('user_message_chunk', message.text, messageId))
+      this.update(chunk('agent_message_chunk', output, randomUUID()))
+      if (!this.v2) response = { result: { stopReason: 'end_turn' } }
+    }
+
+    // A browser round trip must not block the event reader behind this.sending.
+    const server = /^\/mcp\s+login\s+(\S+)$/.exec(command)?.[1]
+    if (server) {
+      this.login = new AbortController()
+      try {
+        await this.account.authenticate()
+        await login(this.host, sessionId, this.cwd, server, this.login.signal)
+        showCommand('Signed in to ' + server)
+        return response
+      } finally {
+        this.login = undefined
+      }
+    }
+
     const send = async () => {
       const clientInstanceId = await this.account.authenticate()
       if (command.startsWith('/') && command !== '/compact') {
         const output = await this.command(command, clientInstanceId)
-        if (output !== undefined) {
-          if (this.v2) this.update(chunk('user_message_chunk', message.text, messageId))
-          this.update(chunk('agent_message_chunk', output, randomUUID()))
-          if (!this.v2) response = { result: { stopReason: 'end_turn' } }
-          return
-        }
+        if (output !== undefined) return showCommand(output)
       }
       if (command === '/compact' && inject) throw new HostError('Session busy')
       this.commands.expand(message)
@@ -452,7 +469,7 @@ export class Session {
   }
 
   async cancel() {
-    this.commands.cancelLogin()
+    if (this.login) return this.login.abort()
     await this.sending?.catch(() => {})
     const turnId = this.running ?? this.local?.turnId
     if (!turnId || this.cancelling) return
@@ -473,7 +490,7 @@ export class Session {
   }
 
   close() {
-    this.commands.cancelLogin()
+    this.login?.abort()
     this.stream.abort()
     this.interactions.sync([])
     this.push.close()

@@ -1,5 +1,4 @@
 import { Host, HostError, type Wire } from './host'
-import { login } from './mcp'
 
 const builtins = [
   ['usage', 'Show context and account usage'], ['status', 'Show session status'],
@@ -56,23 +55,7 @@ export class Commands {
     if (extraContext.length) message.selectedContext.extraContext = extraContext
   }
 
-  private login?: AbortController
-
-  cancelLogin() {
-    this.login?.abort()
-  }
-
   async mcp(arg: string) {
-    const name = /^login\s+(\S+)$/.exec(arg)?.[1]
-    if (name) {
-      const controller = this.login = new AbortController()
-      try {
-        await login(this.host, this.sessionId, this.cwd, name, controller.signal)
-        return 'Signed in to ' + name
-      } finally {
-        this.login = undefined
-      }
-    }
     if (arg) {
       const match = /^reconnect(?:\s+(\S+))?$/.exec(arg)
       if (!match) throw new HostError('Usage: /mcp [login <name> | reconnect [id]]', -32602)
