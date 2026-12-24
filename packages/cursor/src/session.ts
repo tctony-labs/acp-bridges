@@ -54,9 +54,13 @@ export class Session {
     private client: Connection,
     readonly host: Host, readonly account: Account, private models: Models, private v2: boolean,
     forms: boolean, private pushEnabled: boolean,
-    private systemPrompt: string | undefined, private lost: () => void) {
+    private systemPrompt: string | undefined, ruleRoots: string[], private lost: () => void) {
     this.push = new Push(client, id)
-    this.interactions = new Interactions(client, host, id, forms, cwd)
+    this.interactions = new Interactions(client, host, id, forms, cwd, ruleRoots, v2,
+      () => {
+        if (this.v2 && this.running && !this.stream.signal.aborted) this.state()
+      },
+      message => this.update(chunk('agent_message_chunk', message, randomUUID())))
     this.commands = new Commands(host, id, cwd, v2, extra)
   }
 
@@ -154,6 +158,8 @@ export class Session {
       const questions = async () => {
         for await (const event of watch) {
           if (signal.aborted) return
+          await this.sending?.catch(() => {})
+          if (signal.aborted) return
           this.interactions.sync(event.state?.interactions ?? [])
         }
       }
@@ -188,7 +194,8 @@ export class Session {
   }
 
   private state(result?: Wire) {
-    this.update({ sessionUpdate: 'state_update', state: this.running ? 'running' : 'idle',
+    const state = !this.running ? 'idle' : this.interactions.pending ? 'requires_action' : 'running'
+    this.update({ sessionUpdate: 'state_update', state,
       background: [], ...result })
   }
 
@@ -224,10 +231,11 @@ export class Session {
     const cancelled = end.outcome?.endsWith('_INTERRUPTED')
     const failed = end.outcome?.endsWith('_FAILED')
     if (this.compactionId) this.compaction(cancelled ? 'interrupted' : 'failed')
-    if (cancelled || this.cancelling) this.interactions.withdrawForms()
+
     const result = { stopReason: cancelled ? 'cancelled' : 'end_turn',
       ...usage(end.usage ?? this.turnUsage) }
     if (end.turnId === this.running) this.running = undefined
+    this.interactions.finish(end.turnId)
     if (failed) console.error('cursor-acp: agent-host turn failed')
     if (this.v2) {
       if (failed) this.update(chunk('agent_message_chunk', 'agent-host turn failed'))
@@ -314,6 +322,8 @@ export class Session {
     const done = delta.toolCallCompleted
     if (done) {
       this.emit(tool(done, true, this.v2))
+      const mode = done.toolCall?.switchModeToolCall?.result?.success?.toModeId
+      if (mode === 'plan' || mode === 'agent') await this.select('mode', mode)
       const todos = done.toolCall?.updateTodosToolCall?.args?.todos
       if (todos) this.emit({ sessionUpdate: 'plan', entries: todos.map((todo: Wire) => ({
         content: todo.content, priority: 'medium',
@@ -365,7 +375,7 @@ export class Session {
         this.followUp = undefined
         return failure(-32000, 'Cancel failed')
       }
-      this.interactions.withdrawForms()
+      if (this.cancelling) this.interactions.finish(this.cancelling)
       if (this.cancelling || this.running) return followUp
       if (this.followUp) {
         this.followUp = undefined
@@ -412,7 +422,8 @@ export class Session {
       const action = inject ? { injectContextAction: {
         expectedRunId: this.running, injectionId: messageId, userContext
       } } : command === '/compact' ? { summarizeAction: {} } : { userMessageAction: userContext }
-      if (!inject) await configurePermissions(this.host, sessionId, clientInstanceId, this.extra)
+      const policy = inject ? undefined :
+        await configurePermissions(this.host, sessionId, clientInstanceId, this.extra)
       if (command !== '/compact') this.own.add(messageId)
       const sent = await this.host.call('SendAction', {
         sessionId, clientInstanceId, action, requestedModel: this.models.requested,
@@ -421,6 +432,9 @@ export class Session {
       })
       if (this.stream.signal.aborted) throw new HostError('Session disconnected')
       if (!sent.turnId) throw new HostError('Message not accepted')
+      if (!inject) {
+        this.interactions.policy = policy && { ...policy, turnId: sent.turnId }
+      }
       if (steer) {
         const delivery = sent.deliveredAs
         if (delivery?.endsWith('_STEERED') && sent.turnId === this.running) {
@@ -510,6 +524,7 @@ export class Session {
     this.login?.abort()
     if (this.compactionId) this.compaction('interrupted')
     this.stream.abort()
+    this.interactions.policy = undefined
     this.interactions.sync([])
     this.push.close()
     this.running = undefined

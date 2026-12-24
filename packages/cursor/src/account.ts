@@ -78,25 +78,34 @@ export class Account {
   }
 }
 
+function settings(file: string): Wire {
+  try {
+    return parse(readFileSync(file, 'utf8'))
+  } catch (error) {
+    if (file !== process.env.GROK_CONFIG_PATH &&
+        (error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw new HostError('Could not read Grok permission settings')
+  }
+}
+
 export async function configurePermissions(
   host: Host, sessionId: string, clientInstanceId: string, extra: string[]
 ) {
   const config: Wire = {}
   for (const file of [join(home, 'config.toml'), process.env.GROK_CONFIG_PATH]) {
     if (!file) continue
-    try {
-      const layer: Wire = parse(readFileSync(file, 'utf8'))
-      for (const key of ['ui', 'sandbox']) {
-        config[key] = { ...config[key], ...layer[key] }
-      }
-    } catch (error) {
-      if (file !== process.env.GROK_CONFIG_PATH &&
-          (error as NodeJS.ErrnoException).code === 'ENOENT') continue
-      throw new HostError('Could not read Grok config.toml')
+    const layer = settings(file)
+    for (const key of ['ui', 'sandbox']) {
+      config[key] = { ...config[key], ...layer[key] }
     }
   }
+  const requirements = [join(home, 'requirements.toml'), '/etc/grok/requirements.toml']
+  const locked = requirements.some(file => {
+    const { ui } = settings(file)
+    return ui?.disable_bypass_permissions_mode === true || ui?.yolo === false
+  })
   const mode = config.ui?.permission_mode
-  const full = mode === 'always-approve'
+  const full = !locked && (mode === 'always-approve' || mode === 'bypassPermissions')
   const profile = process.env.GROK_SANDBOX || config.sandbox?.profile ||
     (full ? 'off' : 'workspace')
   if (!['off', 'workspace', 'read-only'].includes(profile)) {
@@ -106,7 +115,7 @@ export async function configurePermissions(
   const type = profile === 'off' ? 1 : profile === 'workspace' ? 2 : 3
   const approvalMode = full ? 1 : 3
   await host.call('SetSessionPermissionMode', {
-    sessionId, clientFrontEnd: 3, canPresentPermissionPrompt: false,
+    sessionId, clientFrontEnd: 3, canPresentPermissionPrompt: true,
     configuredMode: full ? 3 : mode === 'auto' ? 2 : 1,
     hookPermissionMode: full ? 4 : mode === 'auto' ? 3 : 1
   })
@@ -120,4 +129,5 @@ export async function configurePermissions(
     }
   })
   if (!result.accepted) console.error('cursor-acp: another client may own this session policy')
+  return { full, locked, accepted: result.accepted === true }
 }

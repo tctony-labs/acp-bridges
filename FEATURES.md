@@ -85,7 +85,7 @@ Cursor 远控通过后台官方 TUI 连接同一个 leader 和 agent-host。已�
 | P1 | 切换模型时继承兼容参数 | 保留兼容推理强度，否则使用新模型默认值 | 保留兼容推理强度 | 沿用同名兼容值，其他参数取模型默认值 | 分别切换到兼容和不兼容模型，检查保留值与回退值 |
 | P2 | 兼容旧版 `session/set_model` | 可用裸 ID，声明的组合 ID 会被拒绝 | 可用模型组或变体 ID | v1 支持模型 ID | 将客户端拿到的可选模型 ID 原样传回，核对下一轮的模型和强度 |
 | P2 | 计划模式 | `collaboration_mode` 可进入计划模式，**暂不支持**通过该选项退出。可用 `/plan` 切换 | `mode` 选 `plan` | `mode` 或 `/plan` 切换 | 进入和退出计划模式均影响后续请求，不改变审批权限 |
-| P0 | 继承完全访问设置 | 按会话初始化时的 `dangerFullAccess` 继承，每轮发送 `dangerFullAccess` 和 `approvalPolicy: never` | 沿用 Shared Server 全局策略，如 `TURBO` | 每次普通发送前重读 `always-approve` 和沙箱配置 | 新建和恢复会话后分别运行命令、写入文件，核对实际权限。撤销完全访问后，下一轮（或按配置读取时机重开会话后）不得沿用旧授权 |
+| P0 | 继承完全访问设置 | 按会话初始化时的 `dangerFullAccess` 继承，每轮发送 `dangerFullAccess` 和 `approvalPolicy: never` | 沿用 Shared Server 全局策略，如 `TURBO` | 每次普通发送前重读完全批准模式、管理员限制和沙箱配置 | 新建和恢复会话后分别运行命令、写入文件，核对实际权限。撤销完全访问后，下一轮（或按配置读取时机重开会话后）不得沿用旧授权 |
 | P2 | 在会话中切换审批和沙箱策略 | 按模式设置每轮策略 | 切换 Auto 和 Accept Edits 不改变全局权限，**不处理** | 沿用本地配置，不提供交互切换 | 不能切换的策略不应显示为已生效 |
 | P1 | 快速模式 | 支持该档位的模型可选 | 未实现 | 按模型目录展示 `fast` 或 `speed` | 只在可用模型上展示，切到不支持的模型时不发送该档位 |
 | P2 | 追加系统提示词 | 支持文本 `append` | 未实现，**不处理** | 支持文本 `append` | 保留原指令并追加文本，非法内容在创建会话前返回错误 |
@@ -129,15 +129,20 @@ Cursor 对超过历史分页大小的回合，用 `GetSessionBlobs` 每批最多
 | P1 | 实时展示终端输出 | 终端事件和输出增量 | 工具文本快照 | Shell 的 stdout、stderr 和完成结果 | 长命令完成前可见输出，结束时有退出状态，回放不重复输出 |
 | P1 | 展示文件改动 | 原始变更数据 | 文件定位和描述或增删统计 | 文件路径、编辑结果和服务返回的差异文本 | 能定位所改文件，区分成功与失败 |
 | P2 | 展示结构化计划 | `plan` 更新 | 未实现，**不处理** | 从完成的待办工具调用生成 `plan` | 保留步骤顺序，更新各步状态，不把计划变更混入回复正文 |
-| P2 | 处理执行审批 | 支持 | 支持 | 不处理，提示后交给终端 | 同意、拒绝仅作用于对应操作，拒绝不等同于取消整个回合 |
-| P2 | 联网审批 | 显示请求的网络权限或协议和主机 | 显示搜索词、URL 或域名，按次审批 | 不处理，提示后交给终端 | 仅为上游审批请求弹窗，核对允许、拒绝、取消和另一端已处理的情况 |
-| P0 | 提示未支持的交互并去重 | 按请求 ID 提示方法名 | 按步骤和交互类型去重 | 按交互 ID 提示一次，不记录参数 | 同一待处理请求只提示一次，不同请求分别提示，日志不包含请求参数，不自动授权 |
-| P2 | 选择授权范围 | 部分权限可按回合或会话 | 部分权限可按次或会话 | 不处理 | 单次授权不复用，会话授权不跨会话 |
+| P2 | 处理执行审批 | 支持 | 支持 | 命令、读写、删除、MCP 工具、子任务及通用工具按次审批，强制复核用表单 | 同意、拒绝仅作用于对应操作，拒绝不等同于取消整个回合 |
+| P2 | 联网审批 | 显示请求的网络权限或协议和主机 | 显示搜索词、URL 或域名，按次审批 | 网页和 X 搜索、网页抓取，按当前回合权限和联网规则处理 | 仅为上游审批请求弹窗，核对允许、拒绝、取消和另一端已处理的情况 |
+| P0 | 提示未支持的交互并去重 | 按请求 ID 提示方法名 | 按步骤和交互类型去重 | 按交互 ID 在会话内提示一次，不记录参数 | 同一待处理请求只提示一次，不同请求分别提示，日志不包含请求参数，不自动授权 |
+| P2 | 选择授权范围 | 部分权限可按回合或会话 | 部分权限可按次或会话 | 仅按次，不写入持久授权 | 单次授权不复用，会话授权不跨会话 |
 | P0 | 回答问题表单 | 按选项标签或文本回答 | 按选项 ID 或文本回答，提交失败后根据重连时的等待状态恢复问题 | 选项 ID 或自由文本，区分拒答 | [自填答案](#自填答案)只显示一个入口，答案归属正确，拒答与提交答案可区分 |
 | P0 | 回答多选问题 | 仅单选或文本（上游无多选） | 支持 | 支持，已通过真实双客户端验证 | 同一问题选择两项，服务收到两个选项 ID |
 | P2 | 转发通用表单 | **暂不支持** MCP 通用表单，仍支持 Codex 专用问答 | 转发 `elicitation` 表单 | MCP 表单，保留字段类型 | 保留上游表单的字段类型，提交和取消结果可区分 |
 | P1 | 回合内确认 MCP 登录 | URL 请求展示服务名和目标站点 | URL 请求展示服务名和目标站点 | `mcpAuthRequestQuery` 先征求同意，登录成功后才确认授权 | 使用独立表单，拒绝不打开浏览器，另一端处理后忽略迟到回答，普通工具的自动审批设置不代答登录 |
 | P0 | 跨端撤回待处理请求 | 支持 | 支持 | 按交互 ID 撤回，忽略迟到回答 | 另一端处理后只撤回对应请求，忽略迟到的回答，其他请求仍可处理 |
+| P2 | 确认生成图片或切换模式 | 待确认 | 待确认 | 独立表单，切换 Agent／Plan 成功后同步选项 | 普通工具自动审批不代答，拒绝时不切换 |
+
+Cursor 使用 Grok Build 2.0.25 的运行时规则检查接口处理联网审批。只对本端发起且服务接受权限设置的回合自动放行。明确拒绝优先，要求人工复核的请求不走客户端的自动批准。无法识别的专用交互、管理员设置和需要客户端执行的计划保存、云环境配置或代码托管连接仍需在官方终端处理。
+
+已用模拟服务从 ACP v1 和 v2 验证联网审批、撤回、拒绝、取消、重连、失败和追加消息。另用本机 macOS 2.0.25 的真实规则引擎和模拟服务验证普通搜索放行、搜索词拒绝和指定域名人工复核，未触发真实模型联网。
 
 ### MCP 登录
 
@@ -240,6 +245,6 @@ Antigravity 的 `usage_update` 使用共享服务的 `contextWindowUsage`，占�
 | --- | --- |
 | Codex | [协议与共享会话](tests/codex.test.cjs) · [断线恢复和模型切换](tests/codex-reconnect.test.cjs) · [图片和内嵌资源（模拟服务）](tests/codex-images.test.cjs) · [命令](tests/codex-commands.test.cjs) · [事件与用量](tests/codex-events.test.cjs) · [额度与重置时间](tests/codex-usage.test.cjs) · [标题](tests/codex-title.test.cjs) · [联网审批](tests/codex-approvals.test.cjs) |
 | Antigravity | [会话与配置](tests/agy.test.cjs) · [只读查询与改名](tests/agy-session.test.cjs) · [v2 状态、回放与重试](tests/agy-v2.test.cjs) · [模型恢复、技能、压缩和 MCP](tests/agy-commands.test.cjs) · [跨端交互](tests/shared.test.cjs) · [取消、追加消息和断线问答（模拟服务）](tests/agy-recovery.test.cjs) · [回合统计和额度](tests/agy-usage.test.cjs) · [图片](tests/agy-input.test.cjs) · [联网审批](tests/agy-interactions.test.cjs) |
-| Cursor | [服务与额度](tests/cursor-daemon.test.cjs) · [后台远控](tests/cursor-remote.test.cjs) · [模型、权限和输入](tests/cursor.test.cjs) · [事件、追加与问答](tests/cursor-events.test.cjs) · [历史和重连](tests/cursor-history.test.cjs) · [命令](tests/cursor-commands.test.cjs) · [真实服务](scripts/cursor-smoke.cjs) |
+| Cursor | [服务与额度](tests/cursor-daemon.test.cjs) · [后台远控](tests/cursor-remote.test.cjs) · [模型、权限和输入](tests/cursor.test.cjs) · [事件、追加与问答](tests/cursor-events.test.cjs) · [工具审批](tests/cursor-approvals.test.cjs) · [历史和重连](tests/cursor-history.test.cjs) · [命令](tests/cursor-commands.test.cjs) · [真实服务](scripts/cursor-smoke.cjs) |
 | MCP 登录 | [Codex](tests/codex-mcp.test.cjs) · [Antigravity](tests/agy-mcp.test.cjs) · [Cursor](tests/cursor-mcp.test.cjs) |
 | 独立安装 | [Codex](tests/codex-pack.test.cjs) · [Antigravity](tests/pack.test.cjs) · [Cursor](tests/cursor-pack.test.cjs) |

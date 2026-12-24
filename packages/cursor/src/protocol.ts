@@ -147,6 +147,7 @@ export class Adapter {
       const extra = create || fork ? [] : additionalDirectories.filter(d => !saved.includes(d))
       const session = new Session(id, saved[0] ?? cwd, extra,
         this.client, host, account, models, this.v2, this.forms, this.push, append,
+        saved.length ? [...saved.slice(1), ...extra] : additionalDirectories,
         () => { void this.recover(session) })
       const replay = method === 'session/load' || params.replayFrom?.type === 'start'
       try {
