@@ -133,6 +133,7 @@ test('recovery withdraws stale requests and reopens only outstanding ones', asyn
   }
   a.disconnect()
   const current = await a.wait(() => requests('session/request_permission')[1])
+  await a.wait(() => requests('elicitation/create')[1])
   const withdrawn = requests('$/cancel_request').map(f => f.params.requestId)
   assert.deepEqual(new Set(withdrawn), new Set([oldForm.id, oldApproval.id]))
   assert.equal(requests('elicitation/create').length, 2)
