@@ -43,6 +43,7 @@ export class Session {
   private title?: string
   private lastEvent?: { turn: string; id: number }
   private seen = new Set<string>()
+  private compactionId?: string
   private textId?: string
   private thoughtId = randomUUID()
   readonly commands: Commands
@@ -220,6 +221,7 @@ export class Session {
     if (!end || (end.turnId !== this.running && end.turnId !== this.local?.turnId)) return
     const cancelled = end.outcome?.endsWith('_INTERRUPTED')
     const failed = end.outcome?.endsWith('_FAILED')
+    if (this.compactionId) this.compaction(cancelled ? 'interrupted' : 'failed')
     if (cancelled || this.cancelling) this.interactions.withdrawForms()
     const result = { stopReason: cancelled ? 'cancelled' : 'end_turn',
       ...usage(end.usage ?? this.turnUsage) }
@@ -255,7 +257,22 @@ export class Session {
     this.thoughtId = randomUUID()
   }
 
+  private compaction(status: 'in_progress' | 'completed' | 'failed' | 'interrupted') {
+    const toolCallId = this.compactionId ?? randomUUID()
+    const sessionUpdate = this.compactionId || this.v2 ? 'tool_call_update' : 'tool_call'
+    const title = status === 'in_progress' ? 'Compacting context'
+      : status === 'completed' ? 'Context compacted' : 'Context compaction ' + status
+    this.emit({ sessionUpdate, toolCallId, kind: 'other', title,
+      status: status === 'interrupted' ? 'failed' : status })
+    this.compactionId = status === 'in_progress' ? toolCallId : undefined
+    this.textId = undefined
+  }
+
   private async delta(delta: Wire) {
+    if (delta.summaryStarted && !this.compactionId) this.compaction('in_progress')
+    if (delta.summaryCompleted) {
+      this.compaction(delta.summaryCompleted.failed ? 'failed' : 'completed')
+    }
     const receipt = delta.contextInjectionState
     if (receipt?.state) {
       const { injectionId, state } = receipt
@@ -472,6 +489,7 @@ export class Session {
   }
 
   close() {
+    if (this.compactionId) this.compaction('interrupted')
     this.stream.abort()
     this.interactions.sync([])
     this.push.close()
