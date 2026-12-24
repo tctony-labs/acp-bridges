@@ -7,8 +7,10 @@ function field(id, bytes) {
   const value = Buffer.from(bytes)
   const tag = id * 8 + 2
   const prefix = tag < 128 ? [tag] : [tag % 128 + 128, tag >> 7]
-  assert.ok(value.length < 128)
-  return Buffer.concat([Buffer.from([...prefix, value.length]), value])
+  const size = value.length
+  assert.ok(size < 16384)
+  const length = size < 128 ? [size] : [size % 128 + 128, size >> 7]
+  return Buffer.concat([Buffer.from([...prefix, ...length]), value])
 }
 const key = s => Buffer.from(s).toString('base64')
 
@@ -60,6 +62,44 @@ test('load and read across pages, restore image blobs, fork with a separate hist
   await a.call('session/delete', branch)
   await a.call('_session/unarchive', branch)
   assert.deepEqual(f.requests('SetSessionArchived').map(r => r.params.archived), [true, false])
+  assert.equal(f.requests('SendAction').length, 0)
+})
+
+test('oversized turns replay in batches and missing blobs do not hide later replies', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const { sessionId } = a
+  const refs = Array.from({ length: 64 }, (_, i) => 'step' + i)
+  const root = field(1, Buffer.concat([field(1, 'user'), ...refs.map(id => field(2, id))]))
+  const blobs = [
+    { blobId: key('large'), data: key(root) },
+    { blobId: key('user'), data: key(field(1, 'prompt large')) },
+    ...refs.map(id => ({ blobId: key(id), data: key(field(1, field(1, id))) }))
+  ]
+  const omitted = 'AGENT_HOST_PAGED_TURN_OMISSION_TOO_LARGE'
+  f.handlers.ListSessionTurns = ({ before }) => ({
+    page: before ? { turns: [{ turnBlobId: key('large'), omitted }] }
+      : { ...page('recent'), nextCursor: key('before') }
+  })
+  f.handlers.GetSessionBlobs = ({ blobIds }) => ({
+    blobs: blobs.filter(b => blobIds.includes(b.blobId)).reverse()
+  })
+  const read = await a.call('_session/read', { sessionId })
+  const replies = read.result.updates.filter(u => u.sessionUpdate === 'agent_message_chunk')
+  assert.deepEqual(replies.map(u => u.content.text), [...refs, 'answer recent'])
+  assert.ok(f.requests('GetSessionBlobs').every(r => r.params.blobIds.length <= 64))
+
+  blobs.splice(2, 2)
+  const partial = await a.call('_session/read', { sessionId })
+  assert.deepEqual(partial.result.updates.slice(0, 3).map(u => u.content.text), [
+    '[History unavailable]', 'prompt large', 'step2'
+  ])
+
+  f.handlers.GetSessionBlobs = () => ({ code: 'not_found' })
+  assert.ok((await a.call('session/load', { sessionId, cwd: f.home })).result)
+  const texts = a.updates().map(u => u.content?.text).filter(Boolean)
+  assert.equal(texts[0], '[History unavailable]')
+  assert.equal(texts.at(-1), 'answer recent')
   assert.equal(f.requests('SendAction').length, 0)
 })
 

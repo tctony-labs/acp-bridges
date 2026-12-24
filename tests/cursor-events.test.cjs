@@ -1,6 +1,35 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { fixture, prompt } = require('./harness/cursor.cjs')
+
+test('streamed replies stay after intervening activity without stepCompleted', async t => {
+  const f = await fixture(t)
+  const a = await f.open()
+  const done = a.call('session/prompt', prompt(a.sessionId, 'go'))
+  await a.wait(() => f.requests('SendAction').length)
+  const text = value => f.delta({ textDelta: { text: value } })
+  text('progress')
+  const call = { callId: 't', toolCall: { shellToolCall: { args: { command: 'pwd' } } } }
+  f.delta({ toolCallStarted: call })
+  f.delta({ toolCallCompleted: call })
+  text('after tool')
+  f.delta({ thinkingDelta: { text: 'thinking' } })
+  text('final')
+  f.event({ conversationState: { tokenDetails: { usedTokens: 10, maxTokens: 100 } } })
+  text(' answer')
+  f.settle()
+  assert.equal((await done).result.stopReason, 'end_turn')
+
+  const messages = new Map()
+  for (const update of a.updates()) {
+    if (update.sessionUpdate !== 'agent_message_chunk') continue
+    assert.ok(update.messageId)
+    const previous = messages.get(update.messageId) ?? ''
+    messages.set(update.messageId, previous + update.content.text)
+  }
+  assert.deepEqual([...messages.values()], ['progress', 'after tool', 'final answer'])
+})
+
 test('v2 retries, streamed tools, thoughts, plan and per-turn tokens', async t => {
   const f = await fixture(t)
   const a = await f.open(2)

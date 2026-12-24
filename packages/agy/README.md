@@ -29,6 +29,8 @@ Disconnecting stdio detaches the editor and leaves the task running. Use the cli
 
 ACP v1 uses `session/push` for live external turns. Clients without push support can use `session/load` to replay history. ACP v2 delivers updates directly. Clients that support form elicitation can answer questions. Answering elsewhere withdraws the corresponding request via `$/cancel_request`.
 
+Both ACP versions use the step index to identify each reply during streaming and replay. Chunks from the same step stay together. Replies before and after a tool call remain separate even if the server reuses a message ID.
+
 In Agent Shell and other clients that support `_session/steering`, you can send follow-up instructions during a running turn. The model receives them on its next call. If a question or permission request is blocking the turn, respond to it separately.
 
 If you send a follow-up in Agent Shell during cancellation, the adapter waits for the turn to end before asking Agent Shell to submit it as a new prompt. A second follow-up during that wait returns `Busy`. If cancellation fails, the follow-up stays unsent and the running turn can finish normally.

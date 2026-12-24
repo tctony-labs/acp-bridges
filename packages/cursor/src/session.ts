@@ -43,7 +43,7 @@ export class Session {
   private title?: string
   private lastEvent?: { turn: string; id: number }
   private seen = new Set<string>()
-  private textId = randomUUID()
+  private textId?: string
   private thoughtId = randomUUID()
   readonly commands: Commands
 
@@ -251,7 +251,7 @@ export class Session {
     const followUp = this.followUp
     this.followUp = undefined
     if (followUp) setImmediate(() => followUp(required))
-    this.textId = randomUUID()
+    this.textId = undefined
     this.thoughtId = randomUUID()
   }
 
@@ -278,13 +278,19 @@ export class Session {
       }
     }
     if (delta.textDelta?.text) {
+      this.textId ??= randomUUID()
       this.emit(chunk('agent_message_chunk', delta.textDelta.text, this.textId))
     }
     if (delta.thinkingDelta?.text) {
       this.emit(chunk('agent_thought_chunk', delta.thinkingDelta.text, this.thoughtId))
     }
     if (delta.thinkingCompleted) this.thoughtId = randomUUID()
-    if (delta.stepCompleted) this.textId = randomUUID()
+    // The host can omit stepCompleted. Reusing the ID would append later replies
+    // to the earlier block above the intervening activity in Agent Shell.
+    if (delta.stepCompleted || user || delta.thinkingDelta?.text ||
+        delta.toolCallStarted || delta.toolCallCompleted) {
+      this.textId = undefined
+    }
     if (delta.toolCallStarted) this.emit(tool(delta.toolCallStarted, false, this.v2))
     const done = delta.toolCallCompleted
     if (done) {

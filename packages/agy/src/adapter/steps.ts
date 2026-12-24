@@ -146,7 +146,8 @@ export function createStepTracker(v2 = false) {
         if (!seedOnly) {
           updates.push({
             sessionUpdate: 'agent_message_chunk',
-            messageId: v2 ? 'step-' + index : pr.messageId || 'step-' + index,
+            // Separate replies even when the server reuses a message ID across steps.
+            messageId: 'step-' + index,
             content: { type: 'text', text: respDelta }
           })
         }

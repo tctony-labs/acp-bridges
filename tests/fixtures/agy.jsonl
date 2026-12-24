@@ -22,9 +22,9 @@
 {"receive":{"jsonrpc":"2.0","error":{"code":-32602,"message":"Empty prompt"},"id":19}}
 {"send":{"id":20,"method":"session/prompt","params":{"sessionId":"c1","prompt":[{"type":"text","text":"test"}]}}}
 {"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"plan..."}}}}}
-{"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m-1","content":{"type":"text","text":"Hel"}}}}}
+{"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","messageId":"step-1","content":{"type":"text","text":"Hel"}}}}}
 {"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"done"}}}}}
-{"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m-1","content":{"type":"text","text":"lo: test"}}}}}
+{"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","messageId":"step-1","content":{"type":"text","text":"lo: test"}}}}}
 {"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"usage_update","used":1200,"size":100000}}}}
 {"receive":{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":20}}
 {"send":{"id":21,"method":"session/close","params":{"sessionId":"c1"}}}
@@ -32,7 +32,7 @@
 {"send":{"id":22,"method":"session/load","params":{"sessionId":"c1","cwd":"/workspace"}}}
 {"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"test"}}}}}
 {"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"plan...done"}}}}}
-{"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m-1","content":{"type":"text","text":"Hello: test"}}}}}
+{"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","messageId":"step-1","content":{"type":"text","text":"Hello: test"}}}}}
 {"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"usage_update","used":1200,"size":100000}}}}
 {"receive":{"jsonrpc":"2.0","result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini Neon"},{"value":"gemini-4-hydrogen","name":"Gemini Hydrogen"}]},{"id":"thought_level","name":"Reasoning Effort","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]},{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"accept-edits","options":[{"value":"auto","name":"Auto"},{"value":"accept-edits","name":"Accept Edits"},{"value":"plan","name":"Plan"}]}]},"id":22}}
 {"receive":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"usage","description":"Show session settings, context and account quota"},{"name":"status","description":"Show session settings, context and account quota"},{"name":"mcp","description":"List MCP servers or reconnect with /mcp reconnect"},{"name":"rename","description":"Rename the current session"},{"name":"skills","description":"Refresh and list available skills"},{"name":"compact","description":"Compact the conversation"},{"name":"$triage","description":"Use triage"}]}}}}

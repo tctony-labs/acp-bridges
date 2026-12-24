@@ -150,6 +150,45 @@ test('CLI/Web external turn syncs via session/push, tools, and session_push_end'
   assert.equal(u2.find(u => u.sessionUpdate === 'agent_message_chunk')?.content.text, 'web reply')
 })
 
+test('v1 keeps replies separate when two steps share the same upstream message ID', async t => {
+  const { client, server, until } = await fixture(t)
+  const a = client()
+  const { sessionId } = await a.open()
+  const conv = server.conversations.get(sessionId)
+  a.request(42, 'session/prompt', promptParams(sessionId, 'hold'))
+  await until(() => conv.steps.length === 1)
+
+  const reply = response => ({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    plannerResponse: { messageId: 'shared', response }
+  })
+  conv.steps.push(reply('working'), {
+    type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: { toolCall: { id: 'tool' } },
+    runCommand: { commandLine: 'pwd' }
+  }, reply('fin'))
+  server.sendStepsUpdate(conv, [1, 2, 3])
+  conv.steps[3] = reply('finished')
+  server.sendStepsUpdate(conv, [3], { status: 'CASCADE_RUN_STATUS_IDLE' })
+
+  const { seen } = await a.readUntil(m => m.id === 42)
+  const updates = seen.flatMap(m => m.params?.update ?? [])
+  const messages = records => records.filter(u => u.sessionUpdate === 'agent_message_chunk')
+  const live = messages(updates)
+  assert.deepEqual(live.map(u => u.content.text), ['working', 'fin', 'ished'])
+  assert.ok(updates.slice(updates.indexOf(live[0]) + 1, updates.indexOf(live[1]))
+    .some(u => u.toolCallId))
+  assert.notEqual(live[0].messageId, live[1].messageId)
+  assert.equal(live[1].messageId, live[2].messageId)
+
+  a.request(43, '_session/read', { sessionId })
+  const { msg } = await a.readUntil(m => m.id === 43)
+  const replay = messages(msg.result.updates)
+  assert.deepEqual(replay.map(u => u.content.text), ['working', 'finished'])
+  assert.deepEqual(replay.map(u => u.messageId), [live[0].messageId, live[1].messageId])
+})
+
 test('after end_turn a sparse update recovers the web query before its reply', async t => {
   const { client, server, until } = await fixture(t)
   const a = client()

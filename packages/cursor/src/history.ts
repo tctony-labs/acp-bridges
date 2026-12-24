@@ -161,6 +161,20 @@ export async function preview(host: Host, sessionId: string) {
   return text?.trim().replace(/\s+/g, ' ').slice(0, 100)
 }
 
+// An oversized turn is omitted from the page, but its root and steps remain
+// addressable. GetSessionBlobs accepts at most 64 IDs per request.
+async function fetchBlobs(host: Host, sessionId: string, blobs: Map<string, Buffer>,
+  ids: string[]) {
+  const missing = ids.filter(id => !blobs.has(id))
+  for (let i = 0; i < missing.length; i += 64) {
+    const blobIds = missing.slice(i, i + 64)
+    const result = await host.call('GetSessionBlobs', { sessionId, blobIds }).catch(() => null)
+    for (const blob of result?.blobs ?? []) {
+      blobs.set(blob.blobId, Buffer.from(blob.data, 'base64'))
+    }
+  }
+}
+
 export async function historyTurns(host: Host, sessionId: string, v2: boolean,
   skip?: Set<string>) {
   const pages: Array<Array<{ id: string; updates: Wire[] }>> = []
@@ -173,15 +187,23 @@ export async function historyTurns(host: Host, sessionId: string, v2: boolean,
     for (const row of page?.turns ?? []) {
       if (skip?.has(row.turnBlobId)) continue
       const updates: Wire[] = []
-      if (row.omitted) {
+      const oversized = row.omitted === 'AGENT_HOST_PAGED_TURN_OMISSION_TOO_LARGE'
+      if (oversized) await fetchBlobs(host, sessionId, blobs, [row.turnBlobId])
+      const agent = fields(blobs.get(row.turnBlobId)).first(1)
+      if (row.omitted && (!oversized || !agent)) {
+        console.error('cursor-acp: history turn unavailable')
         updates.push(chunk('agent_message_chunk', '[History unavailable]'))
         turns.push({ id: row.turnBlobId, updates })
         continue
       }
-      const agent = fields(blobs.get(row.turnBlobId)).first(1)
       if (!agent) continue
       const turn = fields(agent)
-      const user = fields(blobs.get(turn.ref(1) ?? ''))
+      const userId = turn.ref(1)
+      const steps = turn.all(2).map(ref => ref.toString('base64'))
+      if (oversized) {
+        await fetchBlobs(host, sessionId, blobs, userId ? [userId, ...steps] : steps)
+      }
+      const user = fields(blobs.get(userId ?? ''))
       const selectedImages = fields(user.first(3)).all(1).map(bytes => {
         const image = fields(bytes)
         return {
@@ -189,13 +211,19 @@ export async function historyTurns(host: Host, sessionId: string, v2: boolean,
           data: image.ref(8) ?? fields(image.first(9)).ref(2)
         }
       })
-      const text = user.text(1) || blobs.get(user.ref(18) ?? '')?.toString()
+      const textId = user.ref(18)
+      if (oversized && textId) await fetchBlobs(host, sessionId, blobs, [textId])
+      const text = user.text(1) || blobs.get(textId ?? '')?.toString()
+      if (oversized && ((userId && !blobs.has(userId)) || (textId && !text) ||
+          steps.some(key => !blobs.has(key)))) {
+        console.error('cursor-acp: oversized history turn incomplete')
+        updates.push(chunk('agent_message_chunk', '[History unavailable]'))
+      }
       updates.push(...await userUpdates(host, sessionId, {
         isSimulatedMsg: !!user.integer(5), text, messageId: user.text(2),
         selectedContext: { selectedImages }
       }))
-      for (const ref of turn.all(2)) {
-        const key = ref.toString('base64')
+      for (const key of steps) {
         const step = blobs.get(key)
         if (step) updates.push(...stepUpdates(step, key, v2, blobs))
       }
