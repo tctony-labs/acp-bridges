@@ -35,6 +35,7 @@ Codex uses WebSocket over a Unix socket. Antigravity and Cursor use Connect RPC.
 
 ## Shared sessions
 
+- **Start and resume sessions quickly.** Once the shared server is running, the adapter reuses it so you don’t have to wait for it to start each time.
 - **Follow the conversation.** Prompts from other clients appear alongside responses and tool activity. Your own messages appear only once.
 - **Disconnect and resume.** Disconnecting stdio leaves the task running.
 - **Answer once.** Answering a question or resolving a permission request on one client dismisses that request on the others. Unrelated requests stay open.
