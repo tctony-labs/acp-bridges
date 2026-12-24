@@ -70,7 +70,7 @@ export class Session {
     private workspaceUris: string[],
     private v2: boolean
   ) {
-    this.tracker = createStepTracker(v2)
+    this.tracker = createStepTracker(v2, this.workspaceDir)
     this.push = new Push(client, id)
     this.background = new BackgroundTasks(client, id, async task => {
       // The cancel API takes a step index. Recheck it against the live server
@@ -85,6 +85,10 @@ export class Session {
       return true
     })
     this.selection = { ...catalog.resolveInitialSelection(), mode }
+  }
+
+  private get workspaceDir() {
+    return uriToPath(this.workspaceUris[0] || '') || undefined
   }
 
   get options() {
@@ -343,7 +347,7 @@ export class Session {
     const trajectory = update.trajectoryId
     if (trajectory && this.trajectory && this.trajectory !== trajectory) {
       this.withdrawAll()
-      this.tracker = createStepTracker(this.v2)
+      this.tracker = createStepTracker(this.v2, this.workspaceDir)
       this.detached.clear()
       this.length = 0
     }
@@ -457,7 +461,7 @@ export class Session {
   }
 
   private ask({ key, step, index, kind }: Interaction) {
-    const request = buildInteractionRequest(this.id, step, index, this.v2)
+    const request = buildInteractionRequest(this.id, step, index, this.v2, this.workspaceDir)
     const label = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(kind) ? kind : 'requestedInteraction'
     if (!request || (request.method === 'elicitation/create' && !this.forms)) {
       console.error('agy-acp: unsupported interaction (%s) at step %d', label, index)

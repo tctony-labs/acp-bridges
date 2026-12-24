@@ -41,7 +41,7 @@ function newImages(input: Wire, emitted: Set<string>) {
   return images
 }
 
-export function createStepTracker(v2 = false) {
+export function createStepTracker(v2 = false, baseDir?: string) {
   const states = new Map<number, ReturnType<typeof newState>>()
   const activeCheckpoints = new Set<number>()
   let lastUsageKey = ''
@@ -191,7 +191,7 @@ export function createStepTracker(v2 = false) {
     }
 
     // Tool call / progress step
-    const tool = extractToolInfo(step, index)
+    const tool = extractToolInfo(step, index, baseDir)
     if (checkpoint && tool.status === 'in_progress') {
       // A resumed session can skip the start, and stale snapshots can repeat it.
       if (seedOnly || st.toolEmitted) return { updates, interactionNeeded, interactionResolved }
@@ -200,10 +200,12 @@ export function createStepTracker(v2 = false) {
       activeCheckpoints.delete(index)
     }
     const sig = JSON.stringify([
+      tool.kind,
       tool.status,
       tool.title,
       tool.content || null,
-      tool.rawInput || null
+      tool.rawInput || null,
+      tool.locations || null
     ])
     if (!st.toolEmitted) {
       st.toolEmitted = true
@@ -228,6 +230,7 @@ export function createStepTracker(v2 = false) {
           sessionUpdate: 'tool_call_update',
           toolCallId: tool.toolCallId,
           title: tool.title,
+          kind: tool.kind,
           status: tool.status
         }
         if (tool.rawInput) payload.rawInput = tool.rawInput

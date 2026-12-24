@@ -71,14 +71,14 @@ function questionSchema(questions: Question[]) {
 }
 
 export function buildInteractionRequest(
-  sessionId: string, step: Wire, index: number, v2 = false
+  sessionId: string, step: Wire, index: number, v2 = false, baseDir?: string
 ) {
   const req = step?.requestedInteraction
   const kindKey = interactionKey(req)
   if (!kindKey) return null
   const spec = req[kindKey]
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null
-  const tool = extractToolInfo(step, index)
+  const tool = extractToolInfo(step, index, baseDir)
 
   if (kindKey === 'elicitation' && spec.mode === 'url') {
     const request = mcpUrlRequest(spec.serverName, spec.url)
