@@ -6,6 +6,7 @@
   "exports": {
     "./acp": "./src/acp/connection.ts",
     "./local-image": "./src/acp/local-image.ts",
+    "./mcp-auth": "./src/acp/mcp-auth.ts",
     "./push": "./src/acp/push.ts",
     "./reset-time": "./src/reset-time.ts",
     "./stdio": "./src/transport/stdio.ts"

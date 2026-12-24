@@ -1,4 +1,6 @@
 import { Connection } from '@tctony/acp-core/acp'
+import { loginDecision, mcpLoginForm } from '@tctony/acp-core/mcp-auth'
+import { login } from './mcp'
 import type { Host, Wire } from './host'
 
 function questionForm(questions: Wire[]) {
@@ -42,6 +44,21 @@ function answerQuestions(questions: Wire[], result: Wire) {
 
 function interaction(item: Wire, forms: boolean) {
   const query = item.interactionQuery
+  const auth = query?.mcpAuthRequestQuery?.args
+  if (forms && typeof auth?.serverIdentifier === 'string' && auth.serverIdentifier.trim()) {
+    return {
+      method: 'elicitation/create',
+      params: { ...mcpLoginForm(auth.serverIdentifier), toolCallId: auth.toolCallId },
+      answer(result: Wire) {
+        const action = loginDecision(result)
+        if (!action) return
+        const response = action === 'accept' ? { approved: {} } : {
+          rejected: { reason: 'Declined' }
+        }
+        return { interactionResponse: { id: query.id, mcpAuthRequestResponse: response } }
+      }
+    }
+  }
   const ask = query?.askQuestionInteractionQuery
   const questions = ask?.args?.questions
   const mcp = item.mcpElicitation
@@ -84,9 +101,10 @@ function interaction(item: Wire, forms: boolean) {
 export class Interactions {
   private latest: Wire[] = []
   private active = new Map<string, number | undefined>()
+  private logins = new Map<string, AbortController>()
 
   constructor(private client: Connection, private host: Host, private sessionId: string,
-    private forms: boolean) {}
+    private forms: boolean, private cwd: string) {}
 
   get pending() {
     return this.active.size > 0
@@ -99,11 +117,17 @@ export class Interactions {
     return false
   }
 
+  private withdraw(id: string, request: number) {
+    this.logins.get(id)?.abort()
+    this.logins.delete(id)
+    this.client.withdraw(request)
+    this.active.delete(id)
+  }
+
   withdrawForms() {
     for (const [id, request] of this.active) {
       if (request === undefined) continue
-      this.client.withdraw(request)
-      this.active.delete(id)
+      this.withdraw(id, request)
     }
     this.latest = this.latest.filter(item => this.active.has(item.interactionId))
   }
@@ -112,8 +136,8 @@ export class Interactions {
     this.latest = items
     for (const [id, request] of this.active) {
       if (items.some(item => item.interactionId === id)) continue
-      if (request) this.client.withdraw(request)
-      this.active.delete(id)
+      if (request) this.withdraw(id, request)
+      else this.active.delete(id)
     }
     for (const item of items) {
       const { interactionId } = item
@@ -128,9 +152,10 @@ export class Interactions {
         continue
       }
       const params = { sessionId: this.sessionId, ...spec.params }
-      const id = this.client.request(spec.method, params, response => {
+      const id = this.client.request(spec.method, params, async response => {
         if (this.active.get(interactionId) !== id) return
-        const answer = spec.answer(('result' in response ? response.result : null) ?? {})
+        const result = 'result' in response ? response.result : null
+        const answer: Wire | undefined = spec.answer(result ?? {})
         if (!answer) {
           console.error('cursor-acp: invalid interaction answer')
           if ('result' in response) {
@@ -138,6 +163,23 @@ export class Interactions {
             this.sync(this.latest)
           }
           return
+        }
+        const auth = answer.interactionResponse?.mcpAuthRequestResponse
+        if (auth?.approved) {
+          const controller = new AbortController()
+          this.logins.set(interactionId, controller)
+          const server = item.interactionQuery.mcpAuthRequestQuery.args.serverIdentifier
+          try {
+            await login(this.host, this.sessionId, this.cwd, server, controller.signal)
+          } catch {
+            if (controller.signal.aborted) return
+            console.error('cursor-acp: MCP login failed')
+            answer.interactionResponse.mcpAuthRequestResponse = {
+              rejected: { reason: 'MCP login failed' }
+            }
+          }
+          if (this.active.get(interactionId) !== id) return
+          this.logins.delete(interactionId)
         }
         void this.host.call('RespondToInteraction', {
           sessionId: this.sessionId, interactionId, ...answer

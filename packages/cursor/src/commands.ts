@@ -1,10 +1,11 @@
 import { Host, HostError, type Wire } from './host'
+import { login } from './mcp'
 
 const builtins = [
   ['usage', 'Show context and account usage'], ['status', 'Show session status'],
   ['skills', 'Refresh and list skills'], ['compact', 'Compact conversation history'],
   ['plan', 'Toggle plan mode'], ['rename', 'Rename this session'],
-  ['mcp', 'List MCP servers or reconnect']
+  ['mcp', 'List MCP servers, /mcp login <name> or /mcp reconnect [id]']
 ]
 
 export class Commands {
@@ -55,10 +56,26 @@ export class Commands {
     if (extraContext.length) message.selectedContext.extraContext = extraContext
   }
 
+  private login?: AbortController
+
+  cancelLogin() {
+    this.login?.abort()
+  }
+
   async mcp(arg: string) {
+    const name = /^login\s+(\S+)$/.exec(arg)?.[1]
+    if (name) {
+      const controller = this.login = new AbortController()
+      try {
+        await login(this.host, this.sessionId, this.cwd, name, controller.signal)
+        return 'Signed in to ' + name
+      } finally {
+        this.login = undefined
+      }
+    }
     if (arg) {
       const match = /^reconnect(?:\s+(\S+))?$/.exec(arg)
-      if (!match) throw new HostError('Expected /mcp reconnect [identifier]', -32602)
+      if (!match) throw new HostError('Usage: /mcp [login <name> | reconnect [id]]', -32602)
       await this.host.call('UpdateMcpServer', {
         action: 8, identifier: match[1] ?? '', workspacePath: this.cwd
       })

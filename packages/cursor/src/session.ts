@@ -53,7 +53,7 @@ export class Session {
     forms: boolean, private pushEnabled: boolean,
     private systemPrompt: string | undefined, private lost: () => void) {
     this.push = new Push(client, id)
-    this.interactions = new Interactions(client, host, id, forms)
+    this.interactions = new Interactions(client, host, id, forms, cwd)
     this.commands = new Commands(host, id, cwd, v2, extra)
   }
 
@@ -452,6 +452,7 @@ export class Session {
   }
 
   async cancel() {
+    this.commands.cancelLogin()
     await this.sending?.catch(() => {})
     const turnId = this.running ?? this.local?.turnId
     if (!turnId || this.cancelling) return
@@ -472,6 +473,7 @@ export class Session {
   }
 
   close() {
+    this.commands.cancelLogin()
     this.stream.abort()
     this.interactions.sync([])
     this.push.close()

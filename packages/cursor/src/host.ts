@@ -158,7 +158,7 @@ export class Host {
   }
 
   private request(method: string, params: Wire, signal: AbortSignal, streaming: boolean) {
-    const service = method === 'SetSessionPermissionMode'
+    const service = method === 'SetSessionPermissionMode' || method === 'SignInMcpServer'
       ? 'grok.agenthost.v1.GrokAgentHostService' : 'agent.v1.AgentHostService'
     if (!this.connection || this.connection.closed || this.connection.destroyed) {
       throw new HostError('agent-host disconnected')
