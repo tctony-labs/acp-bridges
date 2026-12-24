@@ -413,6 +413,7 @@ export class Session {
       if (diff.interactionNeeded) interactions.push(diff.interactionNeeded)
       if (step.status === 'CORTEX_STEP_STATUS_WAITING') waiting.add(String(index))
     }
+    if (!this.running) updates.push(...this.tracker.interruptCheckpoints())
     if (snapshot && batch && total === entries.length) {
       for (const key of this.pending.keys()) {
         if (!waiting.has(key.split(':')[0])) this.withdraw(key)
