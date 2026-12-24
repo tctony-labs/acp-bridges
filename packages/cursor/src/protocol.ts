@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { version } from '../package.json'
@@ -127,6 +127,13 @@ export class Adapter {
       }
       const workspacePaths = [cwd, ...additionalDirectories]
       if (create) {
+        // agent-host matches .cursor/rules to reload instructions, including AGENTS.md.
+        const paths = workspacePaths.map(root => join(root, '.cursor', 'rules'))
+        try {
+          await host.call('NotifyAgentHostSkillsChanged', { clientInstanceId: clientId, paths })
+        } catch {
+          console.error('cursor-acp: rule refresh failed, workspace rules may be stale')
+        }
         await host.call('CreateSession', { sessionId: id, clientInstanceId: clientId,
           local: {}, sessionOptions: { workspacePaths } })
       } else if (fork) {

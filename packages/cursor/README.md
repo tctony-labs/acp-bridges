@@ -77,6 +77,8 @@ Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-con
 
 ## ACP 功能
 
+每次 `session/new` 创建会话前，适配器都会通知共享服务刷新工作目录和 `additionalDirectories` 的规则。在 Grok Build 2.0.25 上，信任项目或修改 `AGENTS.md`、`.cursor/rules` 后，新建 ACP 会话即可读取新规则，无需重启服务。刷新不会改变目录信任状态。若服务不支持刷新或通知失败，适配器会在 stderr 提示并继续创建会话，此时规则可能仍是旧版。
+
 支持 ACP v1 和 v2。通过 `session/list`、`session/load` 或 `session/resume` 找回本地历史，v2 使用 `session/resume` 的 `replayFrom` 指定回放。可以分叉、改名、归档和关闭会话。旧版官方 ACP 留下的会话需要先由当前 agent-host 读到。若旧窗口仍占用写入权，先关闭旧窗口再重试。2.0.25 可分叉同版官方 ACP 已保存的会话。更老的独立存储需要先迁移，适配器不会自动导入。
 
 - 模型、推理、快速模式和 `context` 选项取自服务的模型目录。模型没有相应参数时会省略该选项。`usage_update` 的 `used` 和 `size` 表示当前上下文用量和上限。回合结束时另行汇报服务提供的 Token 明细。

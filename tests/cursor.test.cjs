@@ -29,6 +29,37 @@ test('login is lazy, scoped to a private socket and errors disclose no secrets',
   assert.equal((await a.call('auth/status')).result.state, 'unauthenticated')
 })
 
+test('new sessions refresh cached rules for all workspace roots before creation', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  const cwd = f.home
+  const method = 'NotifyAgentHostSkillsChanged'
+  const params = { cwd, additionalDirectories: ['/extra/./repo'] }
+  const created = await a.call('session/new', params)
+  assert.ok(created.result.sessionId)
+  const calls = f.calls.filter(c => c.method === method || c.method === 'CreateSession')
+  assert.deepEqual(calls.map(c => c.method), [method, 'CreateSession', method, 'CreateSession'])
+  const rules = join(cwd, '.cursor', 'rules')
+  assert.deepEqual(calls[0].params.paths, [rules])
+  assert.deepEqual(calls[2].params, {
+    clientInstanceId: calls[3].params.clientInstanceId,
+    paths: [rules, '/extra/repo/.cursor/rules']
+  })
+  assert.equal(calls[2].url, '/agent.v1.AgentHostService/' + method)
+  assert.equal(f.requests('SendAction').length, 0)
+})
+
+test('hosts without rule refresh can still create sessions and warn without details', async t => {
+  const f = await fixture(t)
+  f.handlers.NotifyAgentHostSkillsChanged = () => ({
+    code: 'unimplemented', message: 'fake-secret'
+  })
+  const a = await f.open()
+  assert.ok(a.sessionId)
+  assert.match(a.stderr(), /workspace rules may be stale/)
+  assert.doesNotMatch(a.stderr(), /fake-secret/)
+})
+
 test('v1 model config, preview, context, permissions and scoped sessions', async t => {
   const f = await fixture(t)
   const a = await f.open()
@@ -57,6 +88,7 @@ test('v1 model config, preview, context, permissions and scoped sessions', async
   await a.call('session/set_title', { sessionId, title: 'Saved' })
   const resume = await a.call('session/resume', { sessionId, cwd })
   assert.deepEqual(resume.result.configOptions, changed.result.configOptions)
+  assert.equal(f.requests('NotifyAgentHostSkillsChanged').length, 1)
   const other = await a.call('session/new', { cwd: '/elsewhere', additionalDirectories: ['/repo'],
     systemPrompt: { mode: 'append', content: [{ type: 'text', text: 'custom' }] } })
   const list = await a.call('session/list', { cwd })

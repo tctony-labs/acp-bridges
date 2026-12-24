@@ -37,4 +37,7 @@ test('real cursor-agent leader is reused across ACP processes', async t => {
     const archived = await a.acp.call('session/delete', { sessionId })
     assert.ok(archived.result, archived.error?.message)
   }
+  for (const { acp } of [a, b]) {
+    assert.ok(!acp.stderr().includes('rule refresh failed'), 'workspace rule refresh failed')
+  }
 })
