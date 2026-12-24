@@ -17,6 +17,12 @@ export function toolUpdates(item: Wire, first: boolean, done: boolean, version: 
   const status = !done ? 'in_progress' : failed ? 'failed' : 'completed'
   const tool = { sessionUpdate, toolCallId, status }
   switch (item.type) {
+    case 'contextCompaction': {
+      const title = !done ? 'Compacting context'
+        : !failed ? 'Context compacted'
+        : item.interrupted ? 'Context compaction interrupted' : 'Context compaction failed'
+      return [{ ...tool, kind: 'other', title }]
+    }
     case 'imageView': {
       const path = item.path
       return [{ ...tool, name: 'view_image', kind: 'read', status: 'completed',

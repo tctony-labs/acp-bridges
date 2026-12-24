@@ -172,7 +172,7 @@ Cursor 对超过历史分页大小的回合，用 `GetSessionBlobs` 每批最多
 | 优先级 | 目标行为 | Codex | Antigravity | Cursor | 验收条件 |
 | --- | --- | --- | --- | --- | --- |
 | P1 | 显示上下文窗口占用 | `usage_update` | `usage_update` | `usage_update` 取同一次 `tokenDetails` 的占用和上限 | `used` 是当前占用，`size` 是窗口上限，不能用会话累计量代替 |
-| P1 | 显示自动压缩进度 | 仅显示完成消息 | 未显示 | 跟踪 `summaryStarted` 和 `summaryCompleted` | 同一次压缩的开始和结果共用活动 ID，失败或中断后不再显示进行中，压缩本身不结束回合 |
+| P1 | 显示自动压缩进度 | 跟踪 `contextCompaction`，仅收到完成事件时显示文字 | 未显示 | 跟踪 `summaryStarted` 和 `summaryCompleted` | 同一次压缩的开始和结果共用活动 ID，失败或中断后不再显示进行中，压缩本身不结束回合 |
 | P1 | 汇总单回合 Token 用量 | 按回合计算 `usage` | 按回合汇总服务提供的 `modelUsage` | 按 `turnEnded` 或 `turnSettled.usage` 提供的单轮明细 | 连续两轮分别核对输入、输出、缓存和思考用量，不重复累计上一轮 |
 | P1 | 在会话内查询状态 | `/status`、`/usage` 显示模型、模式、目录、账号和用量 | `/status`、`/usage` 显示模型、推理强度、模式、目录、会话 ID、可用的上下文数据和额度 | `/status` 和 `/usage` 查看模型、模式、目录、上下文和额度 | 两条命令结果相同，均不启动模型回合，缺少数据时不把未知值显示成零 |
 | P1 | 查看账号剩余额度 | 按窗口显示剩余百分比 | 按窗口显示剩余百分比 | 单个套餐周期的剩余比例及服务返回的额外消费和限额 | 分别核对多个限额窗口，已使用 25% 时显示剩余 75% |

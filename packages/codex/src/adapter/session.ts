@@ -131,7 +131,9 @@ export class Session {
       this.seen.add(key)
       this.text.delete(item.id)
       if (!replay && item.type === 'agentMessage') this.forms.ask(item)
-    } else if (done && (item.type === 'exitedReviewMode' || item.type === 'contextCompaction')) {
+    } else if (done && (item.type === 'exitedReviewMode' ||
+        (item.type === 'contextCompaction' && !this.toolTurns.has(key)))) {
+      // History and completion-only notifications have no active tool to update.
       this.seen.add(key)
       const text = item.type === 'exitedReviewMode' ? item.review : 'Context compacted.'
       this.chunk('agent_message_chunk', item.id, text)
@@ -344,6 +346,13 @@ export class Session {
         break
       case 'turn/completed': {
         if (this.turn && p.turn.id !== this.turn) break
+        // Interrupted or failed compactions may never send item/completed.
+        const prefix = 'contextCompaction:'
+        for (const [key, owner] of this.toolTurns) {
+          if (owner !== p.turn.id || !key.startsWith(prefix)) continue
+          this.tool({ type: 'contextCompaction', id: key.slice(prefix.length),
+            status: 'failed', interrupted: p.turn.status === 'interrupted' }, true, owner)
+        }
         this.seen.add('turn:' + p.turn.id)
         this.forms.withdrawQuestions()
         const stopReason = p.turn.status === 'interrupted' ? 'cancelled' : 'end_turn'
