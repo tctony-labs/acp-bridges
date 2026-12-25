@@ -25,6 +25,8 @@ If the server is unavailable, the adapter runs `agy remote-control start` unless
 
 ## Shared conversations
 
+Conversation updates and the session list stay subscribed while idle. The five-second timeout applies to the initial snapshot. If the connection drops, the adapter resubscribes to open conversations and refreshes the list on the next request.
+
 Disconnecting stdio detaches the editor and leaves the task running. Use the client's cancel action to interrupt it. In ACP v1, `session/close` also detaches. In ACP v2, an explicit `session/close` cancels foreground work before closing. You can reopen the conversation by ID.
 
 ACP v1 uses `session/push` for live external turns. Clients without push support can use `session/load` to replay history. ACP v2 delivers updates directly. Clients that support form elicitation can answer questions. Answering elsewhere withdraws the corresponding request via `$/cancel_request`.

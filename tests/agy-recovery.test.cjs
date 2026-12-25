@@ -20,6 +20,25 @@ async function running(t) {
   return { ...f, a, sessionId, conv }
 }
 
+test('conversation and summary subscriptions have no socket idle timeout', async t => {
+  const { client, env, server } = await fixture(t)
+  env.NODE_OPTIONS = '--require="' + require.resolve('./harness/agy-subscriptions.cjs') + '"'
+  const a = client()
+  const { sessionId } = await a.open()
+  a.request(10, 'session/list', {})
+  assert.deepEqual((await a.readUntil(m => m.id === 10)).msg.result.sessions, [])
+
+  a.request(11, 'session/prompt', promptParams(sessionId, 'after idle'))
+  assert.equal((await a.readUntil(m => m.id === 11)).msg.result.stopReason, 'end_turn')
+  a.request(12, 'session/list', {})
+  const sessions = (await a.readUntil(m => m.id === 12)).msg.result.sessions
+  assert.equal(sessions[0].sessionId, sessionId)
+  for (const method of ['StreamAgentStateUpdates', 'JetboxSubscribeToSummaries']) {
+    assert.equal(server.calls.filter(c => c.method === method).length, 1)
+    assert.ok(a.stderr.includes('subscription timeout ' + method + ' 0'), method)
+  }
+})
+
 test('Agent Shell can resend only after the cancelled prompt finishes', async t => {
   const { a, server, sessionId } = await running(t)
   a.send({ method: 'session/cancel', params: { sessionId } })

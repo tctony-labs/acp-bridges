@@ -1,3 +1,5 @@
+import { request, type IncomingMessage } from 'node:http'
+import { json } from 'node:stream/consumers'
 import { gunzipSync } from 'node:zlib'
 
 // Connect JSON carries heterogeneous protobuf oneofs, including arbitrary tool fields.
@@ -13,37 +15,22 @@ export class RpcError extends Error {
   }
 }
 
-async function post(
-  endpoint: Endpoint,
-  method: string,
-  body: object,
-  stream: boolean,
-  signal: AbortSignal
-) {
+function rpcRequest(endpoint: Endpoint, method: string, stream: boolean) {
   const url =
-    'http://127.0.0.1:' + endpoint.port + '/exa.language_server_pb.LanguageServerService/'
-  const json = Buffer.from(JSON.stringify(body))
-  const header = Buffer.alloc(5)
-  header.writeUInt32BE(json.length, 1)
-  const response = await fetch(url + method, {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      'Content-Type': stream ? 'application/connect+json' : 'application/json',
-      'Connect-Protocol-Version': '1',
-      'x-antigravity-csrf-token': endpoint.csrfToken
-    },
-    body: stream ? Buffer.concat([header, json]) : json,
-    signal
-  })
-  if (!response.ok) {
-    const error: Wire = await response.json().catch(() => ({}))
-    const fallback = 'Shared server HTTP ' + response.status
-    const message = typeof error?.message === 'string' ? error.message : fallback
-    const code = response.status === 404 ? 'not_found' : error?.code || 'unknown'
-    throw new RpcError(message.replaceAll(endpoint.csrfToken, '[redacted]'), code)
+    'http://127.0.0.1:' + endpoint.port + '/exa.language_server_pb.LanguageServerService/' + method
+  const headers = {
+    'Content-Type': stream ? 'application/connect+json' : 'application/json',
+    'Connect-Protocol-Version': '1',
+    'x-antigravity-csrf-token': endpoint.csrfToken
   }
-  return response
+  return { url, headers }
+}
+
+function httpError(endpoint: Endpoint, status: number, error: Wire) {
+  const fallback = 'Shared server HTTP ' + status
+  const message = typeof error?.message === 'string' ? error.message : fallback
+  const code = status === 404 ? 'not_found' : error?.code || 'unknown'
+  return new RpcError(message.replaceAll(endpoint.csrfToken, '[redacted]'), code)
 }
 
 export async function unary(
@@ -52,7 +39,13 @@ export async function unary(
   body: object,
   signal: AbortSignal
 ) {
-  const response = await post(endpoint, method, body, false, signal)
+  const { url, headers } = rpcRequest(endpoint, method, false)
+  const response = await fetch(url, {
+    method: 'POST', redirect: 'error', headers, body: JSON.stringify(body), signal
+  })
+  if (!response.ok) {
+    throw httpError(endpoint, response.status, await response.json().catch(() => ({})))
+  }
   const text = await response.text()
   const result: Wire = text ? JSON.parse(text) : {}
   if (!result || typeof result !== 'object') throw new Error('Invalid shared server response')
@@ -65,10 +58,27 @@ export async function* stream(
   body: object,
   signal: AbortSignal
 ): AsyncGenerator<Wire> {
-  const response = await post(endpoint, method, body, true, signal)
-  if (!response.body) throw new Error('Empty stream')
+  const { url, headers } = rpcRequest(endpoint, method, true)
+  const requestBody = Buffer.from(JSON.stringify(body))
+  const header = Buffer.alloc(5)
+  header.writeUInt32BE(requestBody.length, 1)
+
+  // A quiet subscription can outlive fetch's five-minute body timeout.
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request(url, {
+      method: 'POST', headers, signal, agent: false, timeout: 0
+    }, resolve)
+    req.on('error', reject)
+    req.end(Buffer.concat([header, requestBody]))
+  })
+  const status = response.statusCode!
+  if (status < 200 || status >= 300) {
+    const error = await json(response).catch(() => ({}))
+    throw httpError(endpoint, status, error as Wire)
+  }
+
   let buffer = Buffer.alloc(0)
-  for await (const chunk of response.body) {
+  for await (const chunk of response) {
     buffer = Buffer.concat([buffer, chunk])
     while (buffer.length >= 5) {
       const flags = buffer[0]
