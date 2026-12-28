@@ -33,6 +33,8 @@ ACP v1 uses `session/push` for live external turns. Clients without push support
 
 Both ACP versions use the step index to identify each reply during streaming and replay. Chunks from the same step stay together. Replies before and after a tool call remain separate even if the server reuses a message ID.
 
+Native MCP calls and calls through `call_mcp_tool` show the same `server: tool` title, tool arguments and available result or error. If the server name is missing, the title uses the tool name. During v1 `session/load`, a completed or failed tool with details gets a `tool_call` followed by a `tool_call_update` with the same ID. V2 replays one update.
+
 In Agent Shell and other clients that support `_session/steering`, you can send follow-up instructions during a running turn. The model receives them on its next call. If a question or permission request is blocking the turn, respond to it separately.
 
 If you send a follow-up in Agent Shell during cancellation, the adapter waits for the turn to end before asking Agent Shell to submit it as a new prompt. A second follow-up during that wait returns `Busy`. If cancellation fails, the follow-up stays unsent and the running turn can finish normally.

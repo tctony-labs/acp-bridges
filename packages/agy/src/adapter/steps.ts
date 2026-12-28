@@ -200,45 +200,12 @@ export function createStepTracker(v2 = false, baseDir?: string) {
     } else if (checkpoint) {
       activeCheckpoints.delete(index)
     }
-    const sig = JSON.stringify([
-      tool.kind,
-      tool.status,
-      tool.title,
-      tool.content || null,
-      tool.rawInput || null,
-      tool.locations || null
-    ])
-    if (!st.toolEmitted) {
+    const sig = JSON.stringify(tool)
+    if (sig !== st.toolSig) {
+      const sessionUpdate = v2 || st.toolEmitted ? 'tool_call_update' : 'tool_call'
       st.toolEmitted = true
       st.toolSig = sig
-      if (!seedOnly) {
-        const payload: Wire = {
-          sessionUpdate: v2 ? 'tool_call_update' : 'tool_call',
-          toolCallId: tool.toolCallId,
-          title: tool.title,
-          kind: tool.kind,
-          status: tool.status
-        }
-        if (tool.rawInput) payload.rawInput = tool.rawInput
-        if (tool.content) payload.content = tool.content
-        if (tool.locations) payload.locations = tool.locations
-        updates.push(payload)
-      }
-    } else if (sig !== st.toolSig) {
-      st.toolSig = sig
-      if (!seedOnly) {
-        const payload: Wire = {
-          sessionUpdate: 'tool_call_update',
-          toolCallId: tool.toolCallId,
-          title: tool.title,
-          kind: tool.kind,
-          status: tool.status
-        }
-        if (tool.rawInput) payload.rawInput = tool.rawInput
-        if (tool.content) payload.content = tool.content
-        if (tool.locations) payload.locations = tool.locations
-        updates.push(payload)
-      }
+      if (!seedOnly) updates.push({ sessionUpdate, ...tool })
     }
 
     if (step.status === 'CORTEX_STEP_STATUS_DONE') {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { inlineImage, localImageLink } from '@tctony/acp-core/local-image'
+import { mcpTool } from '@tctony/acp-core/tools'
 import { Host, HostError, type Wire } from './host'
 
 export function input(blocks: Wire[], mode: number, messageId: string = randomUUID()) {
@@ -57,6 +58,25 @@ export function tool(event: Wire, done: boolean, v2: boolean) {
   const key = Object.keys(call).find(key => key.endsWith('ToolCall')) ?? 'unknown'
   const name = key.replace(/ToolCall$/, '')
   const { args = {}, result } = call[key] ?? {}
+  const sessionUpdate = done || v2 ? 'tool_call_update' : 'tool_call'
+  const toolCallId = event.callId || call.toolCallId
+  if (name === 'mcp') {
+    const server = args.providerIdentifier || args.serverIdentifier || args.serverName ||
+      args.server || (args.toolName && args.name)
+    const toolName = args.toolName || args.name || 'MCP tool'
+    const input = args.args ?? args.arguments ?? args.argumentsJson
+    const error = result?.error ?? result?.rejected ?? result?.permissionDenied ??
+      result?.toolNotFound ?? result?.serverNotFound ?? result?.failure
+    let output = error ?? result?.success ?? result
+    if (result?.toolNotFound) output = 'MCP tool not found: ' + (error.name || toolName)
+    if (result?.serverNotFound) output = 'MCP server not found: ' + (error.name || server)
+    const failed = error != null || output?.isError
+    return {
+      sessionUpdate, toolCallId: toolCallId || args.toolCallId,
+      status: done ? failed ? 'failed' : 'completed' : 'in_progress',
+      ...mcpTool(server, toolName, input, result, output)
+    }
+  }
   const path = args.path ?? args.filePath
   const failed = result && Object.keys(result).some(key =>
     /failure|error|rejected|denied|timeout|notfound/i.test(key))
@@ -70,8 +90,7 @@ export function tool(event: Wire, done: boolean, v2: boolean) {
     : ['grep', 'glob', 'semSearch', 'webSearch'].includes(name) ? 'search'
     : path ? 'edit' : 'other'
   return {
-    sessionUpdate: done || v2 ? 'tool_call_update' : 'tool_call',
-    toolCallId: event.callId || call.toolCallId, kind,
+    sessionUpdate, toolCallId, kind,
     title: args.command || (path ? name + ' ' + path : name),
     status: done ? failed ? 'failed' : 'completed' : 'in_progress',
     rawInput: args, rawOutput: result, locations: path ? [{ path }] : undefined,

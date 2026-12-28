@@ -37,6 +37,8 @@ Agent Shell receives live external turns through `session/push`. Clients using A
 
 Context compaction appears in tool activity from the time Codex announces it. Codex can delay that announcement until the summary is ready. History and completion-only events retain the short “Context compacted.” message.
 
+MCP calls show the `server: tool` title, tool arguments and returned text or error. If the server name is missing, the title uses the tool name. Structured results remain available in `rawOutput` and appear as JSON when there is no text. During v1 `session/load`, a completed or failed tool with details gets a `tool_call` followed by a `tool_call_update` with the same ID. V2 replays one update.
+
 If the shared server disconnects, the adapter reconnects, reopens saved conversations and fills in missing messages. It withdraws stale prompts and shows questions and approvals that are still pending. It never resends an interrupted task. If the server restarts before you send your first message, start a new session.
 
 When you switch models, the adapter keeps your reasoning effort if the new model supports it. Otherwise it uses the new model’s default.

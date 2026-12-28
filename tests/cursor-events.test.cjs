@@ -420,3 +420,50 @@ for (const version of [1, 2]) {
     assert.doesNotMatch(JSON.stringify(a.updates()), /private/)
   })
 }
+
+for (const version of [1, 2]) {
+  test('Cursor v' + version + ' keeps MCP arguments separate from tool metadata', async t => {
+    const f = await fixture(t)
+    const a = await f.open(version)
+    const done = a.call('session/prompt', prompt(a.sessionId, 'go'))
+    await a.wait(() => f.requests('SendAction').length)
+    const input = { path: '/file', status: false, args: { count: 2 } }
+    const args = { providerIdentifier: 'demo', toolName: 'lookup', args: input,
+      filePath: 'wrapper', toolCallId: 'call' }
+    const result = { success: { content: [
+      { text: { text: 'one' } }, { image: { data: 'AA==' } }, { type: 'text', text: 'two' }
+    ], structuredContent: { count: 2 } } }
+    const event = (callId, args, result) => ({
+      callId, toolCall: { mcpToolCall: { args, result } }
+    })
+    f.delta({ toolCallStarted: event('call', args) })
+    f.delta({ toolCallCompleted: event('call', args, result) })
+    f.delta({ toolCallCompleted: event('bad', { toolName: 'read', arguments: input },
+      { success: { isError: true, content: [{ text: { text: 'denied' } }] } }) })
+    f.delta({ toolCallCompleted: event('error', args, { error: { error: 'offline' } }) })
+    f.delta({ toolCallCompleted: event('missing', args, { toolNotFound: { name: 'lookup' } }) })
+    f.settle()
+    await done
+    await a.wait(() => a.updates().some(u => u.toolCallId === 'missing'))
+    const [start, finish, bad, error, missing] = a.updates().filter(u => u.toolCallId)
+    for (const call of [start, finish]) {
+      assert.equal(call.kind, 'other')
+      assert.equal(call.title, 'demo: lookup')
+      assert.deepEqual(call.rawInput, input)
+      assert.equal(call.locations, undefined)
+      assert.deepEqual(call._meta, { is_mcp_tool_call: true })
+    }
+    assert.deepEqual(finish.rawOutput, result)
+    assert.deepEqual(finish.content, [{ type: 'content', content: {
+      type: 'text', text: 'one\ntwo'
+    } }])
+    assert.equal(bad.title, 'read')
+    assert.deepEqual(bad.rawInput, input)
+    assert.equal(bad.status, 'failed')
+    assert.equal(bad.content[0].content.text, 'denied')
+    assert.equal(error.status, 'failed')
+    assert.equal(error.content[0].content.text, 'offline')
+    assert.equal(missing.status, 'failed')
+    assert.match(missing.content[0].content.text, /not found.*lookup/)
+  })
+}

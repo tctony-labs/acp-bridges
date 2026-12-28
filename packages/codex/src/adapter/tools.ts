@@ -1,3 +1,4 @@
+import { mcpTool } from '@tctony/acp-core/tools'
 import type { Wire } from '../app-server/client'
 
 function searchTitle(item: Wire) {
@@ -34,9 +35,12 @@ export function toolUpdates(item: Wire, first: boolean, done: boolean, version: 
       return [{ ...tool, kind: 'search', title: searchTitle(item), rawInput: item }]
     case 'fileChange':
       return [{ ...tool, kind: 'edit', title: 'Edit files', rawInput: item }]
-    case 'mcpToolCall':
-      return [{ ...tool, kind: 'execute', title: item.server + ': ' + item.tool,
-        rawInput: item, rawOutput: item.result, _meta: { is_mcp_tool_call: true } }]
+    case 'mcpToolCall': {
+      const { server, tool: name, result, error } = item
+      const call = mcpTool(server, name, item.arguments, result ?? error, error ?? result)
+      if (done && (error || result?.isError)) tool.status = 'failed'
+      return [{ ...tool, ...call }]
+    }
     case 'commandExecution': {
       const { command, cwd, aggregatedOutput, exitCode } = item
       const terminalId = item.id
@@ -73,7 +77,7 @@ export function toolProgress(method: string, p: Wire, version: number) {
   const sessionUpdate = 'tool_call_update'
   if (method === 'item/mcpToolCall/progress') {
     return { sessionUpdate, toolCallId, content: textContent(p.message),
-      _meta: { mcp_output_delta: { data: p.message } } }
+      _meta: { is_mcp_tool_call: true, mcp_output_delta: { data: p.message } } }
   }
   if (version === 2) {
     return { sessionUpdate: 'terminal_output_chunk', terminalId: toolCallId,

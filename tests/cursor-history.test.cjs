@@ -236,14 +236,17 @@ test('replay keeps tool failures, search results, MCP text and later replies', a
   const a = await f.open()
   const { sessionId } = a
   const data = page('one')
+  // McpArgs.args is a map<string, google.protobuf.Value>. McpSuccess uses Struct.
+  const entry = Buffer.concat([field(1, 'path'), field(2, field(3, '/repo'))])
+  const args = Buffer.concat([field(2, entry), field(4, 'demo'), field(5, 'lookup')])
   const calls = [
     [8, field(1, 'absent'), 2, field(1, 'missing file')],
     [12, field(1, 'target'), 4, field(2, 'protected')],
     [1, field(1, 'sleep 10'), 3, Buffer.from([24, 10])],
     [4, field(2, '*.ts'), 1, field(3, 'index.ts')],
     [5, field(1, 'needle'), 1, field(4, field(2, field(2, field(1, 'match.txt'))))],
-    [15, field(5, 'lookup'), 1, field(1, field(1, field(1, 'MCP text')))],
-    [15, field(5, 'lookup'), 1, Buffer.from([16, 1])],
+    [15, args, 1, field(1, field(1, field(1, 'MCP text')))],
+    [15, field(5, 'lookup'), 1, Buffer.concat([Buffer.from([16, 1]), field(3, field(1, entry))])],
     [23, field(1, 'Choose'), 1, field(1, Buffer.concat([field(2, 'a'), field(2, 'b')]))],
     [37, field(1, 'https://example.org'), 1, field(2, 'page body')],
     [8, field(1, 'large'), 1, field(10, 'body')],
@@ -272,7 +275,12 @@ test('replay keeps tool failures, search results, MCP text and later replies', a
   assert.equal(text(3), 'index.ts')
   assert.equal(text(4), 'match.txt')
   assert.equal(text(5), 'MCP text')
-  assert.match(tools[5].title, /lookup/)
+  assert.equal(tools[5].title, 'demo: lookup')
+  assert.deepEqual(tools[5].rawInput, { path: '/repo' })
+  assert.equal(tools[5]._meta.is_mcp_tool_call, true)
+  assert.equal(tools[6].title, 'lookup')
+  assert.deepEqual(JSON.parse(text(6)), { path: '/repo' })
+  assert.deepEqual(tools[6].rawOutput.success.structuredContent, { path: '/repo' })
   assert.equal(text(7), 'a, b')
   assert.equal(text(8), 'page body')
   assert.equal(text(9), 'from blob')
@@ -280,5 +288,16 @@ test('replay keeps tool failures, search results, MCP text and later replies', a
   assert.equal(tools[10].rawOutput.success.beforeFullFileContent, 'a')
   assert.equal(tools[10].rawOutput.success.afterFullFileContent, 'b')
   assert.equal(updates.at(-1).content.text, 'answer one')
+  for (const version of [1, 2]) {
+    const client = f.client()
+    await client.init(version)
+    const method = version === 1 ? 'session/load' : 'session/resume'
+    await client.call(method, { sessionId, cwd: f.home, replayFrom: { type: 'start' } })
+    const frames = client.updates().filter(u => u.toolCallId)
+    const phases = version === 1 ? ['tool_call', 'tool_call_update'] : ['tool_call_update']
+    assert.deepEqual(frames.map(u => u.sessionUpdate), tools.flatMap(() => phases))
+    assert.deepEqual(frames.filter(u => u.sessionUpdate === 'tool_call_update'),
+      tools.map(u => ({ ...u, sessionUpdate: 'tool_call_update' })))
+  }
   assert.equal(f.requests('SendAction').length, 0)
 })

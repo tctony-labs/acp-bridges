@@ -1,3 +1,5 @@
+import { fromBinary, toJson } from '@bufbuild/protobuf'
+import { StructSchema, ValueSchema } from '@bufbuild/protobuf/wkt'
 import { BinaryReader } from '@bufbuild/protobuf/wire'
 import { chunk, tool, userUpdates } from './content'
 import type { Host, Wire } from './host'
@@ -63,7 +65,6 @@ function toolLines(name: string, output: Fields) {
     }
     case 'readLints': return output.all(1).map(fields).flatMap(file =>
       file.all(2).map(fields).map(d => file.text(1) + ': ' + d.text(3)))
-    case 'mcp': return output.all(1).map(item => fields(fields(item).first(1)).text(1))
     case 'webSearch': return output.all(1).map(fields).map(item => item.text(2))
     case 'askQuestion': return output.all(1).map(fields).map(answer =>
       [...answer.all(2), answer.text(3)].filter(Boolean).join(', '))
@@ -78,10 +79,46 @@ function toolLines(name: string, output: Fields) {
   }
 }
 
+function mcpArgs(args: Fields) {
+  // McpArgs.args is a map<string, google.protobuf.Value>.
+  const entries = []
+  for (const entry of args.all(2).map(fields)) {
+    const key = entry.text(1)
+    const bytes = entry.first(2)
+    if (key === undefined || !bytes) continue
+    entries.push([key, toJson(ValueSchema, fromBinary(ValueSchema, bytes))])
+  }
+  return {
+    name: args.text(1), args: Object.fromEntries(entries), toolCallId: args.text(3),
+    providerIdentifier: args.text(4), toolName: args.text(5), serverIdentifier: args.text(9)
+  }
+}
+
+function mcpResult(tag: number, out: Fields) {
+  if (tag === 2) return { error: { error: out.text(1) } }
+  if (tag === 3) return { rejected: { reason: out.text(1) } }
+  if (tag === 4) return { permissionDenied: { error: out.text(1) } }
+  if (tag === 5) return { toolNotFound: { name: out.text(1) } }
+  if (tag === 6) return { serverNotFound: { name: out.text(1) } }
+  if (tag === 7) return { approved: {} }
+  const content = out.all(1).map(fields).map(item => {
+    const image = item.first(2)
+    if (!image) return { text: { text: fields(item.first(1)).text(1) } }
+    const data = fields(image)
+    return { image: { data: data.ref(1), mimeType: data.text(2) } }
+  })
+  const struct = (bytes?: Buffer) => bytes && toJson(StructSchema, fromBinary(StructSchema, bytes))
+  return { success: {
+    content, isError: !!out.integer(2), structuredContent: struct(out.first(3)),
+    resultMeta: struct(out.first(5))
+  } }
+}
+
 function toolDetails(name: string, result: Fields, blobs: Map<string, Buffer>) {
   const tag = [1, 2, 3, 4, 5, 6, 7].find(id => result.first(id))
   if (!tag) return
   const out = fields(result.first(tag))
+  if (name === 'mcp') return mcpResult(tag, out)
   if (name === 'shell') {
     if (tag === 3) return { failure: { message: 'Shell timeout', timeoutMs: out.integer(3) } }
     if (tag > 3) return { failure: { message: out.text(3) } }
@@ -109,7 +146,7 @@ function toolDetails(name: string, result: Fields, blobs: Map<string, Buffer>) {
     return { success: { content } }
   }
   const content = toolLines(name, out).filter(Boolean).join('\n')
-  return name === 'mcp' && out.integer(2) ? { failure: { content } } : { success: { content } }
+  return { success: { content } }
 }
 
 function stepUpdates(bytes: Buffer, id: string, v2: boolean, blobs: Map<string, Buffer>): Wire[] {
@@ -129,17 +166,17 @@ function stepUpdates(bytes: Buffer, id: string, v2: boolean, blobs: Map<string, 
   if (['delete', 'read', 'edit', 'ls'].includes(name)) input.path = args.text(1)
   if (name === 'grep') Object.assign(input, { pattern: args.text(1), path: args.text(2) })
   if (name === 'glob') Object.assign(input, { globPattern: args.text(2), path: args.text(1) })
-  if (name === 'mcp') input.toolName = args.text(5) || args.text(1)
+  if (name === 'mcp') Object.assign(input, mcpArgs(args))
   if (['webFetch', 'fetch'].includes(name)) input.url = args.text(1)
   if (['semSearch', 'webSearch'].includes(name)) input.query = args.text(1)
   if (name === 'askQuestion') input.title = args.text(1)
   if (name === 'task') input.description = args.text(1)
   const result = toolDetails(name, fields(body.first(2)), blobs)
   const toolCall = { [name + 'ToolCall']: { args: input, result } }
-  const callId = call.text(57) || saved.text(57) || id
+  const callId = call.text(57) || saved.text(57) || input.toolCallId || id
   const done = !!result || !!saved.first(34) || saved.integer(60) != null || !tag
   const update = tool({ callId, toolCall }, done, v2)
-  const label = input.toolName || input.query || input.url || input.title || input.description
+  const label = input.query || input.url || input.title || input.description
   if (label) update.title = name + ' ' + label
   if (!result && done) update.title += ' (result unavailable)'
   if (!v2) update.sessionUpdate = 'tool_call'

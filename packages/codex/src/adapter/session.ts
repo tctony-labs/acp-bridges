@@ -3,6 +3,7 @@ import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { localImageLink } from '@tctony/acp-core/local-image'
 import { BackgroundTasks, type BackgroundTask } from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
+import { toolFrames } from '@tctony/acp-core/tools'
 import type { AppServer, Wire } from '../app-server/client'
 import { Commands, parseCommand } from './commands'
 import { input, loadImages, savedImage, userContent } from './content'
@@ -208,7 +209,7 @@ export class Session {
     } else if (turnId) {
       this.toolTurns.set(key, turnId)
     }
-    for (const update of updates) {
+    for (const update of updates.flatMap(record => toolFrames(record, this.restoring))) {
       if (late) this.update(update)
       else this.emit(update)
     }

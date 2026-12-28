@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { BackgroundTasks } from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
+import { toolFrames } from '@tctony/acp-core/tools'
 import { Account, configurePermissions } from './account'
 import { Commands } from './commands'
 import { chunk, input, tool, userUpdates } from './content'
@@ -130,10 +131,11 @@ export class Session {
           for (const record of turn.updates) {
             if (record.sessionUpdate === 'user_message_chunk') this.remember(record.messageId)
           }
+          const updates = turn.updates.flatMap(record => toolFrames(record, true))
           if (mode === 'recover' && !this.v2 && this.pushEnabled) {
-            this.push.append(turn.updates, false)
+            this.push.append(updates, false)
           } else {
-            for (const record of turn.updates) this.update(record)
+            for (const record of updates) this.update(record)
           }
         }
         if (this.v2 && mode === 'load') this.update({ sessionUpdate: 'replay_complete' })

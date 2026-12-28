@@ -3,6 +3,7 @@ import { setImmediate as yieldToClient, setTimeout as delay } from 'node:timers/
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { BackgroundTasks, type BackgroundTask } from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
+import { toolFrames } from '@tctony/acp-core/tools'
 import type { Wire } from '../shared-server/connect'
 import type { SharedServer } from '../shared-server/discovery'
 import { Commands, mcpLogin, mcpStatus } from './commands'
@@ -442,7 +443,7 @@ export class Session {
         }
       }
       const diff = this.tracker.diffStep(index, step, own, seedOnly)
-      updates.push(...diff.updates)
+      for (const record of diff.updates) updates.push(...toolFrames(record, snapshot))
       if (diff.interactionResolved) this.withdraw(diff.interactionResolved.key)
       if (diff.interactionNeeded) interactions.push(diff.interactionNeeded)
       if (step.status === 'CORTEX_STEP_STATUS_WAITING') waiting.add(String(index))

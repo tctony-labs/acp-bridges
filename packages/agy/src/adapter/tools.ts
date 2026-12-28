@@ -1,6 +1,7 @@
 import type { Wire } from '../shared-server/connect'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { mcpTool } from '@tctony/acp-core/tools'
 
 export function uriToPath(uri: string) {
   if (typeof uri !== 'string' || !uri) return ''
@@ -636,6 +637,56 @@ function mapGenericTool(name: string, args: Wire, step: Wire, baseDir?: string) 
   }
 }
 
+// GenAI Struct uses repeated named fields, unlike a JSON-encoded protobuf Struct.
+function genaiStruct(value: Wire): Wire {
+  if (!Array.isArray(value.fields)) return value
+  return Object.fromEntries(value.fields.map(field => [field.name, genaiValue(field.value)]))
+}
+
+function genaiValue(value: Wire): unknown {
+  if (!value) return null
+  if (value.structValue) return genaiStruct(value.structValue)
+  if (value.listValue) return (value.listValue.values ?? []).map(genaiValue)
+  return value.stringValue ?? value.numberValue ?? value.boolValue ?? null
+}
+
+function mcpStep(step: Wire, args: Wire, summary: string, fallbackId: string) {
+  const mt = step.mcpTool
+  const generic = step.generic
+  const toolCallStep = generic?.toolCallStep ?? generic?.result?.toolCallStep
+  const direct = toolCallStep?.mcpServerToolCall
+  const response = generic?.result?.toolResultStep
+  const returned = response?.mcpServerToolResult
+  const toolName = step.metadata?.toolCall?.name || toolCallStep?.functionCall?.name
+  const proxy = toolName?.trim().toLowerCase() === 'call_mcp_tool'
+  if (!mt && !proxy && !direct && !returned && step.type !== 'CORTEX_STEP_TYPE_MCP_TOOL') return
+
+  let server = mt?.serverName || direct?.serverName || returned?.serverName
+  let name = mt?.toolCall?.name || direct?.name || returned?.name
+  let input = mt?.toolCall?.argumentsJson
+  if (direct?.arguments) input = genaiStruct(direct.arguments)
+  if (proxy) {
+    const envelope = toolCallStep?.functionCall?.arguments
+    const params = envelope ? genaiStruct(envelope) : args
+    server ||= firstString(params, ['ServerName', 'serverName', 'server_name', 'server'])
+    name ||= firstString(params, ['ToolName', 'toolName', 'tool_name', 'tool'])
+    input ??= params.Arguments ?? params.arguments ?? params.args ?? {}
+  } else {
+    name ||= toolName
+    input ??= args
+  }
+
+  const result = mt?.result ?? mt?.resultString ?? mt?.resultUri ?? generic?.result
+  const error = step.error?.userErrorMessage || step.error?.shortError || response?.error
+  const value = returned?.result ?? result?.resultValue
+  const output = error || genericContent(generic) || result?.resultStruct ||
+    (value && genaiValue(value)) || result || mt?.progressMessage
+  const call = mcpTool(server, name || summary || 'MCP tool', input, result ?? step.error, output)
+  const toolCallId = step.metadata?.toolCall?.id || mt?.toolCall?.id || toolCallStep?.id ||
+    response?.callId || fallbackId
+  return { ...call, toolCallId }
+}
+
 export function extractToolInfo(step: Wire, index: number, baseDir?: string) {
   const type = step?.type || ''
   const meta = step?.metadata || {}
@@ -652,13 +703,15 @@ export function extractToolInfo(step: Wire, index: number, baseDir?: string) {
     return { toolCallId: 'checkpoint-' + index, kind: 'other', title,
       status: status === 'pending' ? 'in_progress' : status }
   }
+  const parsed = parseToolArgs(step)
+  const mcp = mcpStep(step, parsed.args, summary, toolCallId)
+  if (mcp) return { ...mcp, status }
+
   let kind = 'other'
   let title = summary
   let rawInput
   let content
   let locations
-  const parsed = parseToolArgs(step)
-
   const ask = step.requestedInteraction?.askQuestion || step.askQuestion
   if (Array.isArray(ask?.questions) && ask.questions[0]?.question) {
     title = ask.questions.length === 1 ? ask.questions[0].question : 'Questions'
@@ -732,19 +785,6 @@ export function extractToolInfo(step: Wire, index: number, baseDir?: string) {
     title = title || (dir ? 'List ' + dir : 'List directory')
     rawInput = { path: dir || undefined }
     locations = location(dir, undefined, baseDir)
-  } else if (type === 'CORTEX_STEP_TYPE_MCP_TOOL' || step.mcpTool) {
-    const mt = step.mcpTool || {}
-    const name = mt.toolCall?.name || mt.serverName || 'MCP tool'
-    kind = 'other'
-    title = title || (mt.serverName ? `${mt.serverName}:${name}` : name)
-    if (mt.toolCall?.argumentsJson) {
-      try {
-        rawInput = JSON.parse(mt.toolCall.argumentsJson)
-      } catch {
-        rawInput = { arguments: mt.toolCall.argumentsJson }
-      }
-    }
-    content = textContent(mt.resultString || mt.progressMessage || '')
   } else if (type === 'CORTEX_STEP_TYPE_READ_URL_CONTENT' || step.readUrlContent) {
     const ru = step.readUrlContent || {}
     const url = ru.url || firstString(parsed.args, ['Url', 'url', 'URL'])

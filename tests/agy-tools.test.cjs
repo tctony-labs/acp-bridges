@@ -569,3 +569,136 @@ test('emits ACP plan updates for completed update_steps across live, v2, load, a
       { content: 'All set', priority: 'medium', status: 'completed' }
     ])
   })
+
+test('MCP proxy and native steps share arguments and retain the final result', async t => {
+  const { client, server, until } = await fixture(t)
+  const a = client()
+  const { sessionId } = await a.open()
+  const conv = server.conversations.get(sessionId)
+  a.request(10, 'session/prompt', promptParams(sessionId, 'hold'))
+  await until(() => conv.steps.length === 1)
+  const args = { path: 'a', arguments: { value: 1 } }
+  const proxy = { ServerName: 'demo', ToolName: 'lookup', Arguments: args }
+  conv.steps.push(genericStep('call', 'call_mcp_tool', proxy, { status: running }))
+  server.sendStepsUpdate(conv, [1])
+  conv.steps[1] = {
+    type: 'CORTEX_STEP_TYPE_MCP_TOOL', status: done,
+    metadata: { toolCall: { id: 'call', name: 'call_mcp_tool' } },
+    mcpTool: { serverName: 'demo',
+      toolCall: { name: 'lookup', argumentsJson: JSON.stringify(args) },
+      resultString: 'found', progressMessage: 'searching' }
+  }
+  server.sendStepsUpdate(conv, [1], { status: 'CASCADE_RUN_STATUS_IDLE' })
+  const { seen } = await a.readUntil(m => m.id === 10)
+  const calls = seen.map(m => m.params?.update).filter(u => u?.toolCallId === 'call')
+  assert.deepEqual(calls.map(u => u.sessionUpdate), ['tool_call', 'tool_call_update'])
+  for (const call of calls) {
+    assert.equal(call.kind, 'other')
+    assert.equal(call.title, 'demo: lookup')
+    assert.deepEqual(call.rawInput, args)
+    assert.deepEqual(call._meta, { is_mcp_tool_call: true })
+  }
+  assert.equal(calls[1].rawOutput, 'found')
+  assert.deepEqual(calls[1].content, [
+    { type: 'content', content: { type: 'text', text: 'found' } }
+  ])
+})
+
+for (const version of [1, 2]) {
+  test('agy v' + version + ' replays MCP proxy results and native errors', async t => {
+    const { client, server, home } = await fixture(t)
+    const sessionId = 'mcp-history'
+    const result = { result: 'found', stepRenderInfo: { icon: 'edit' } }
+    server.makeConv(sessionId, { steps: [
+      genericStep('proxy', 'call_mcp_tool', '{', {
+        generic: { args: { toolName: 'lookup', arguments: '{"q":"one"}' }, result }
+      }),
+      {
+        type: 'CORTEX_STEP_TYPE_MCP_TOOL', status: 'CORTEX_STEP_STATUS_ERROR',
+        metadata: { toolCall: { id: 'bad' } }, error: { userErrorMessage: 'denied' },
+        mcpTool: { serverName: 'demo', toolCall: { name: 'read', argumentsJson: '[]' } }
+      },
+      genericStep('read', 'read_file', { Path: '/demo' }),
+      genericStep('active', 'run_command', { CommandLine: 'pwd' }, { status: running })
+    ] })
+    const a = client()
+    if (version === 1) await a.handshake()
+    else {
+      a.request(1, 'initialize', { protocolVersion: 2, info: { name: 'test' }, capabilities: {} })
+      await a.readUntil(m => m.id === 1)
+    }
+    a.request(10, version === 1 ? 'session/load' : 'session/resume',
+      { sessionId, cwd: home, replayFrom: { type: 'start' } })
+    const { seen } = await a.readUntil(m => m.id === 10)
+    const tools = seen.map(m => m.params?.update).filter(u => u?.toolCallId)
+    assert.deepEqual(tools.map(u => u.toolCallId), version === 1
+      ? ['proxy', 'proxy', 'bad', 'bad', 'read', 'read', 'active']
+      : ['proxy', 'bad', 'read', 'active'])
+    const [proxy, bad] = tools.filter(u => u.sessionUpdate === 'tool_call_update')
+    assert.equal(proxy.title, 'lookup')
+    assert.equal(proxy.kind, 'other')
+    assert.deepEqual(proxy.rawInput, { q: 'one' })
+    assert.deepEqual(proxy.rawOutput, result)
+    assert.equal(proxy.content[0].content.text, 'found')
+    assert.equal(bad.title, 'demo: read')
+    assert.equal(bad.status, 'failed')
+    assert.deepEqual(bad.rawInput, {})
+    assert.equal(bad.content[0].content.text, 'denied')
+    assert.equal(bad._meta.is_mcp_tool_call, true)
+  })
+}
+
+test('a completed MCP step received without a start still delivers its body once', async t => {
+  const { client, server, until } = await fixture(t)
+  const a = client()
+  const { sessionId } = await a.open()
+  const conv = server.conversations.get(sessionId)
+  a.request(10, 'session/prompt', promptParams(sessionId, 'hold'))
+  await until(() => conv.steps.length === 1)
+  const result = { resultStruct: { structuredContent: { total: 2 } } }
+  conv.steps.push({
+    type: 'CORTEX_STEP_TYPE_GENERIC', status: done,
+    generic: { toolCallStep: { id: 'direct', mcpServerToolCall: {
+      name: 'count', serverName: 'demo',
+      arguments: { fields: [{ name: 'active', value: { boolValue: false } }] }
+    } }, result }
+  })
+  server.sendStepsUpdate(conv, [1])
+  server.sendStepsUpdate(conv, [1], { status: 'CASCADE_RUN_STATUS_IDLE' })
+  const { seen } = await a.readUntil(m => m.id === 10)
+  const tools = seen.map(m => m.params?.update).filter(u => u?.toolCallId === 'direct')
+  assert.deepEqual(tools.map(u => u.sessionUpdate), ['tool_call', 'tool_call_update'])
+  assert.equal(tools[0].title, 'demo: count')
+  assert.deepEqual(tools[1].rawInput, { active: false })
+  assert.deepEqual(tools[1].rawOutput, result)
+  assert.deepEqual(JSON.parse(tools[1].content[0].content.text), { total: 2 })
+})
+
+test('generic MCP function envelopes decode nested GenAI values in read-only history', async t => {
+  const { client, server } = await fixture(t)
+  const a = client()
+  await a.handshake()
+  const fields = [
+    { name: 'ServerName', value: { stringValue: 'demo' } },
+    { name: 'ToolName', value: { stringValue: 'list' } },
+    { name: 'Arguments', value: { structValue: { fields: [
+      { name: 'ids', value: { listValue: { values: [{ numberValue: 0 }] } } }
+    ] } } }
+  ]
+  const result = { toolResultStep: {
+    callId: 'list', mcpServerToolResult: { result: { stringValue: 'saved' } }
+  } }
+  server.makeConv('saved', { steps: [{
+    type: 'CORTEX_STEP_TYPE_GENERIC', status: done,
+    generic: { toolCallStep: { functionCall: { name: 'call_mcp_tool', arguments: { fields } } },
+      result }
+  }] })
+  a.request(10, '_session/read', { sessionId: 'saved' })
+  const { msg } = await a.readUntil(m => m.id === 10)
+  assert.equal(msg.result.updates.length, 1)
+  const [tool] = msg.result.updates
+  assert.equal(tool.title, 'demo: list')
+  assert.deepEqual(tool.rawInput, { ids: [0] })
+  assert.deepEqual(tool.rawOutput, result)
+  assert.equal(tool.content[0].content.text, 'saved')
+})

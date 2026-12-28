@@ -13,7 +13,11 @@ const updates = a => a.frames.flatMap(f => f.params?.update ?? [])
 const command = { type: 'commandExecution', id: 'shell', command: 'ls', cwd: '/work' }
 const search = { type: 'webSearch', id: 'search', query: 'abc' }
 const image = { type: 'imageView', id: 'view', path: '/work/image.png' }
-const mcp = { type: 'mcpToolCall', id: 'tool', server: 'demo', tool: 'list' }
+const mcp = { type: 'mcpToolCall', id: 'tool', server: 'demo', tool: 'list',
+  arguments: { path: '/work', status: 'open' } }
+const result = { content: [
+  { type: 'text', text: 'one' }, { type: 'image', data: 'AA==' }, { type: 'text', text: 'two' }
+], structuredContent: { count: 2 } }
 const totals = { totalTokens: 100, inputTokens: 80, outputTokens: 20, cachedInputTokens: 30,
   cacheWriteInputTokens: 5, reasoningOutputTokens: 10 }
 const tokenUsage = { total: totals, last: { ...totals, totalTokens: 50 }, modelContextWindow: 1000 }
@@ -40,6 +44,7 @@ for (const version of [1, 2]) {
     assert.equal(tools('search')[0].kind, 'search')
     assert.equal(tools('search')[0].title, 'Web search: abc')
     assert.equal(tools('tool')[1]._meta.mcp_output_delta.data, 'Reading')
+    assert.equal(tools('tool')[1]._meta.is_mcp_tool_call, true)
     if (version === 1) {
       assert.deepEqual(tools('shell')[1]._meta.terminal_output_delta,
         { terminal_id: 'shell', data: '你好\n' })
@@ -49,7 +54,7 @@ for (const version of [1, 2]) {
       assert.equal(Buffer.from(terminal[1].data, 'base64').toString(), '你好\n')
       assert.equal(tools('shell')[0].sessionUpdate, 'tool_call_update')
     }
-    for (const item of [search, image, { ...command, exitCode: 0 }, mcp]) {
+    for (const item of [search, image, { ...command, exitCode: 0 }, { ...mcp, result }]) {
       a.notify('item/completed', { item: { ...item, status: 'completed' } })
     }
     a.notify('turn/completed', { turn: ended })
@@ -59,11 +64,45 @@ for (const version of [1, 2]) {
     assert.deepEqual(idle.usage, { totalTokens: 100, inputTokens: 45, cachedReadTokens: 30,
       cachedWriteTokens: 5, outputTokens: 20, thoughtTokens: 10 })
     assert.equal(tools('search').at(-1).status, 'completed')
+    const [start, , finish] = tools('tool')
+    for (const call of [start, finish]) {
+      assert.equal(call.kind, 'other')
+      assert.equal(call.title, 'demo: list')
+      assert.deepEqual(call.rawInput, mcp.arguments)
+      assert.deepEqual(call._meta, { is_mcp_tool_call: true })
+    }
+    assert.deepEqual(finish.rawOutput, result)
+    assert.deepEqual(finish.content, [{ type: 'content', content: {
+      type: 'text', text: 'one\ntwo'
+    } }])
     assert.equal(tools('view').length, 1)
     assert.equal(tools('view')[0].locations[0].path, image.path)
     assert.equal(tools('shell').at(-1).status, 'completed')
     if (version === 1) assert.equal(tools('shell').at(-1)._meta.terminal_exit.exit_code, 0)
     else assert.equal(updates(a).find(u => u.exitStatus).exitStatus.exitCode, 0)
+  })
+
+  test('Codex v' + version + ' replays MCP structured results and errors', async t => {
+    const a = await open(t, version)
+    const structured = { content: [], structuredContent: { total: 42 } }
+    const error = { message: 'unavailable' }
+    a.results['thread/resume'].thread.turns = [{ ...ended, items: [
+      { ...mcp, server: '', result: structured, status: 'completed' },
+      { ...mcp, id: 'bad', arguments: null, status: 'failed', error, result: null }
+    ] }]
+    const method = version === 1 ? 'session/load' : 'session/resume'
+    await a.request(method, { sessionId: threadId, cwd: a.home, replayFrom: { type: 'start' } })
+    const calls = updates(a).filter(u => u.toolCallId)
+    const phases = version === 1 ? ['tool_call', 'tool_call_update'] : ['tool_call_update']
+    assert.deepEqual(calls.map(u => u.sessionUpdate), [...phases, ...phases])
+    const [ok, bad] = calls.filter(u => u.sessionUpdate === 'tool_call_update')
+    assert.equal(ok.title, 'list')
+    assert.deepEqual(ok.rawInput, mcp.arguments)
+    assert.deepEqual(JSON.parse(ok.content[0].content.text), structured.structuredContent)
+    assert.deepEqual(ok.rawOutput, structured)
+    assert.equal(bad.status, 'failed')
+    assert.deepEqual(bad.rawInput, {})
+    assert.equal(bad.content[0].content.text, error.message)
   })
 }
 
@@ -102,7 +141,13 @@ test('history shows completed-only search, image and terminal output without a p
     { ...search, action }, image, { ...command, aggregatedOutput: 'saved', exitCode: 0 }
   ] }]
   await a.request('session/load', { sessionId: threadId, cwd: a.home })
-  const tools = updates(a).filter(u => u.toolCallId)
+  const frames = updates(a).filter(u => u.toolCallId)
+  assert.deepEqual(frames.map(u => [u.sessionUpdate, u.toolCallId]), [
+    ['tool_call', 'search'], ['tool_call_update', 'search'],
+    ['tool_call', 'view'], ['tool_call_update', 'view'],
+    ['tool_call', 'shell'], ['tool_call_update', 'shell']
+  ])
+  const tools = frames.filter(u => u.sessionUpdate === 'tool_call_update')
   assert.deepEqual(tools.map(u => u.kind), ['search', 'read', 'execute'])
   assert.ok(tools.every(u => u.status === 'completed'))
   assert.equal(tools[0].title, 'Open page: https://example.org')

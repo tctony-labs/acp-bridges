@@ -99,6 +99,8 @@ Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-con
 - 通过 `session/push` 或 v2 更新跟随外部回合。连续的文本分片共用消息 ID，工具调用、思考或用户消息之后的回复另起一条，避免总结被追加到前面的进度消息中。
 - 通过 `_session/background` 推送运行中的后台 Shell 和子 Agent，排队中的任务不显示。支持该扩展的客户端可对 `canStop` 为真的任务发送 `_session/background/stop`，传入 `sessionId` 和 `taskId` 单独停止。前台对话可以继续，重新连接后按服务快照恢复。
 - 工具活动、文字、思考和用户图片可以回放，部分历史工具仅有摘要。超过单页大小的回合会分批读取。读取不完整时显示 `[History unavailable]`，继续回放可用内容。
+- MCP 调用显示 `server: tool`、工具参数和返回文本或错误。缺少服务名时只显示工具名。历史回放从已保存的记录恢复参数和结构化结果，路径参数不会把调用标为文件编辑。
+- v1 `session/load` 回放有参数或结果的已完成、失败工具时，先发 `tool_call`，再用同一 ID 发 `tool_call_update` 展示详情。v2 仍只发一条更新。
 - 问答由 `elicitation/create` 展示，另一端答复后撤回对应请求。
 - 新建和分叉时用 `additionalDirectories` 指定工作区。加载或恢复时，额外目录仅用于当前连接的技能发现、提示上下文和权限请求，不改变会话保存的工作区。只读模式不会申请写入权限。`workspace` 模式会请求额外可写路径，2.0.25 实测 Shell 仍可能拒绝写入。支持文本型 `systemPrompt` 追加。非空 `mcpServers` 覆盖会被拒绝。
 
