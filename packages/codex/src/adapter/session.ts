@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
 import { localImageLink } from '@tctony/acp-core/local-image'
-import { BackgroundTasks, type BackgroundTask } from '@tctony/acp-core/background'
+import {
+  backgroundCommandTitle, BackgroundTasks, type BackgroundTask
+} from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
 import { toolFrames } from '@tctony/acp-core/tools'
 import type { AppServer, Wire } from '../app-server/client'
@@ -99,8 +101,7 @@ export class Session {
           if (!item.processId) continue
           if (this.turn && !this.background.current.some(task =>
             task.id === item.processId && task.toolCallId === item.itemId)) continue
-          const name = item.command?.trim().split(/\s+/, 1)[0].split('/').pop()
-          const title = name && /^[\w.+-]+$/.test(name) ? name : 'Shell'
+          const title = backgroundCommandTitle(item.command) ?? 'Shell'
           tasks.push({ id: item.processId, title, toolCallId: item.itemId, canStop: true })
         }
         cursor = page.nextCursor

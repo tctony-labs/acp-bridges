@@ -51,6 +51,8 @@ The adapter uses the shared server’s configuration. Process-level overrides, c
 
 The app-server terminal list can include foreground commands. The adapter identifies new background terminals when a turn ends or an idle conversation reopens. While any remain, it checks for exits every two seconds, including during later turns.
 
+Background titles show the program name and, for `just`, a short literal recipe name. A script that ends with a standalone top-level `exec just site` can appear as `just site`. The adapter does not run the script or inspect child processes. Ambiguous scripts appear as `Shell`.
+
 Clients receive the running list through `_session/background`. Send `_session/background/stop` with `sessionId` and `taskId` to terminate one terminal without interrupting the current turn. This requires the app-server's experimental `thread/backgroundTerminals/list` and `thread/backgroundTerminals/terminate` methods.
 
 ## MCP sign-in

@@ -98,6 +98,7 @@ Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-con
 - v2 的 `session/prompt` 支持 `idempotencyKey`。恢复会话时，适配器从服务快照的近期消息 ID 和本次回放的历史中识别已发送的请求。早于快照且没有回放的消息、两个客户端同时首次发送的请求均无法保证去重。
 - 通过 `session/push` 或 v2 更新跟随外部回合。连续的文本分片共用消息 ID，工具调用、思考或用户消息之后的回复另起一条，避免总结被追加到前面的进度消息中。
 - 通过 `_session/background` 推送运行中的后台 Shell 和子 Agent，排队中的任务不显示。支持该扩展的客户端可对 `canStop` 为真的任务发送 `_session/background/stop`，传入 `sessionId` 和 `taskId` 单独停止。前台对话可以继续，重新连接后按服务快照恢复。
+- 后台子 Agent 显示为 `Subagent`。Shell 的 `metadata.title` 可能是描述，也可能是整条命令。适配器只从中提取可识别的 `just` 配方名，例如脚本末尾独立的顶层 `exec just site` 显示为 `just site`，其余情况显示 `Shell`。
 - 工具活动、文字、思考和用户图片可以回放，部分历史工具仅有摘要。超过单页大小的回合会分批读取。读取不完整时显示 `[History unavailable]`，继续回放可用内容。
 - MCP 调用显示 `server: tool`、工具参数和返回文本或错误。缺少服务名时只显示工具名。历史回放从已保存的记录恢复参数和结构化结果，路径参数不会把调用标为文件编辑。
 - v1 `session/load` 回放有参数或结果的已完成、失败工具时，先发 `tool_call`，再用同一 ID 发 `tool_call_update` 展示详情。v2 仍只发一条更新。

@@ -1,7 +1,9 @@
 import { hash, randomUUID } from 'node:crypto'
 import { setImmediate as yieldToClient, setTimeout as delay } from 'node:timers/promises'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
-import { BackgroundTasks, type BackgroundTask } from '@tctony/acp-core/background'
+import {
+  backgroundCommandTitle, BackgroundTasks, type BackgroundTask
+} from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
 import { toolFrames } from '@tctony/acp-core/tools'
 import type { Wire } from '../shared-server/connect'
@@ -23,6 +25,20 @@ type Prompt = {
   cancelled: boolean
 }
 type Cancellation = { confirmed?: boolean; followUp?: Prompt['finish'] }
+
+function backgroundTitle(step: Wire) {
+  const value = step.taskDetails.title
+  const title = typeof value === 'string' ? value.trim() : ''
+  const command = step.runCommand?.commandLine || step.runCommand?.proposedCommandLine
+  const generic = /^(?:set|run command|command|shell|task|background task)$/i.test(title)
+  const safe = title.length <= 100 && !/[\p{Cc}\p{Cf}=`$|;<>]|&&|(?:^|\s)--/u.test(title)
+  const label = title.replace(/^Run\s+/i, '')
+  const repeatsCommand = typeof command === 'string' && command.split('\n')
+    .some(line => line.trim() === title || line.trim() === label)
+  if (title && safe && !generic && !repeatsCommand) return title
+  if (step.invokeSubagent || step.type === 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT') return 'Subagent'
+  return backgroundCommandTitle(command) ?? 'Task'
+}
 
 export async function rename(
   server: SharedServer, cascadeId: string, value: unknown, session?: Session
@@ -402,7 +418,7 @@ export class Session {
       const detached = this.detached.has(index) || !!task?.movedToBackgroundAt
       if (task?.id && task.movedToBackgroundAt && step.status === 'CORTEX_STEP_STATUS_RUNNING') {
         this.detached.set(index, {
-          id: task.id, title: task.title || 'Task',
+          id: task.id, title: backgroundTitle(step),
           toolCallId: step.metadata?.toolCall?.id || 'step-' + index, canStop: true
         })
       } else {

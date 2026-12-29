@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { Connection, failure, type Response } from '@tctony/acp-core/acp'
-import { BackgroundTasks } from '@tctony/acp-core/background'
+import { backgroundCommandTitle, BackgroundTasks } from '@tctony/acp-core/background'
 import { Push } from '@tctony/acp-core/push'
 import { toolFrames } from '@tctony/acp-core/tools'
 import { Account, configurePermissions } from './account'
@@ -26,6 +26,15 @@ function usage(value?: Wire) {
   const totalTokens = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens
   return { usage: { totalTokens, inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens,
     thoughtTokens: value.reasoningTokens == null ? undefined : Number(value.reasoningTokens) } }
+}
+
+function backgroundTitle(item: Wire) {
+  if (item.kind === 'AGENT_HOST_BACKGROUND_WORK_KIND_SUBAGENT') return 'Subagent'
+  if (item.kind !== 'AGENT_HOST_BACKGROUND_WORK_KIND_SHELL') return 'Shell'
+  // The host stores either a description or the full command in metadata.title.
+  // A single word could be private prose, so require a recognizable recipe.
+  const title = backgroundCommandTitle(item.metadata?.title)
+  return title?.startsWith('just ') ? title : 'Shell'
 }
 
 export class Session {
@@ -194,7 +203,7 @@ export class Session {
         .filter(item => item.id && item.state === 'AGENT_HOST_BACKGROUND_WORK_STATE_RUNNING')
         .map(item => ({
           id: item.id, canStop: item.hasAbort === true,
-          title: item.kind === 'AGENT_HOST_BACKGROUND_WORK_KIND_SUBAGENT' ? 'Subagent' : 'Shell'
+          title: backgroundTitle(item)
         })))
     }
   }

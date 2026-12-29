@@ -49,6 +49,8 @@ Loading or resuming a conversation restores the model and reasoning effort recor
 
 Clients that support the `_session/background` extension can show a running task as soon as the Shared Server marks it as moved to the background. You can keep chatting while it runs. Reopening the conversation restores running tasks from the session snapshot.
 
+The adapter prefers a short title from the Shared Server. If the title is missing, generic, or repeats a command, the adapter can show the program name or a literal `just` recipe. For scripts it only considers a final, standalone top-level `exec`. Unnamed subagents appear as `Subagent` and other unidentified tasks as `Task`.
+
 To stop one task, send `_session/background/stop` with `sessionId` and `taskId`. The adapter checks the session and step against the live task list before cancelling that step. The next snapshot reflects completion.
 
 ## ACP sessions

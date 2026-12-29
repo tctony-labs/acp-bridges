@@ -159,6 +159,16 @@ v1 `session/load` 回放有参数或结果的已完成、失败工具时，先�
 
 三个适配器通过 `initialize` 的 `_meta.backgroundTasks.supported` 声明扩展。ACP v1 和 v2 均在运行列表变化时发送 `_session/background`，其中 `sessionId` 标识会话，`tasks` 是当前完整列表。每项包含 `id`、`title`、`canStop` 和可选的 `toolCallId`。支持该扩展的 Agent Shell 配置在输入框上方分别显示 `Running` 和 `Background`，按工具调用 ID 避免重复。前台显示阈值不影响后台判断。
 
+后台标题只使用当前任务已有的字段，不执行命令，也不查询进程树。普通命令只取程序名，`just` 可以带一个简短、字面量的配方名。多行脚本只尝试识别末尾独立的顶层 `exec`。例如，准备步骤之后的 `exec just site` 显示为 `just site`，不推断配方内部启动了哪个服务。
+
+| 适配器 | 标题来源和回退 |
+| --- | --- |
+| Codex | 终端列表提供 `command`，没有独立标题。无法识别时显示 `Shell`。 |
+| Antigravity | 优先使用简短的 `taskDetails.title`。缺失、过于通用或重复命令时尝试从 `runCommand` 提取摘要。子 Agent 缺少标题时显示 `Subagent`，其他任务回退到 `Task`。 |
+| Cursor | 后台订阅按 `kind` 区分 `Subagent` 和 `Shell`。Cursor 随附的 agent-host 实现会把描述或完整命令写入 `metadata.title`，因此只提取可识别的 `just` 配方，不直接展示元数据。 |
+
+已从三端 ACP 入口用模拟服务验证标题、回退和参数保护。只读核对的 13 条 Antigravity 后台命令记录都有原生标题和命令行。Cursor 真实订阅返回的快照均为空，非空标题映射只用模拟数据验证。
+
 有 `Stop` 的任务可以用 `_session/background/stop` 传入 `sessionId` 和 `taskId` 单独停止。任务消失以新的列表为准。停止失败不会退回到取消整个回合，也不会发送模型消息。
 
 已在真实 Antigravity 1.6.4 会话核对转后台和完成记录，并验证 Codex 0.179.0 的终端查询和 Grok Build 2.0.25 的后台订阅可用。非空任务列表的变化和单项停止通过模拟服务验证。另用独立 Emacs 连接本地构建的 Antigravity 适配器和模拟服务，验证恢复、点击停止、移除提示和保留草稿。

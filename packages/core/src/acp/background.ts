@@ -1,5 +1,7 @@
 import { type Connection, failure, type Response } from './connection'
 
+export { backgroundCommandTitle } from './background-title'
+
 export type BackgroundTask = {
   id: string
   title: string

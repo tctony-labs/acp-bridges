@@ -50,3 +50,29 @@ test('restore running subagents after reconnect, without reviving stale tasks', 
   assert.deepEqual(tasks(), [['before'], [], ['after']])
   assert.equal(f.requests('SendAction').length, 0)
 })
+
+test('only recognize reliable shell titles and keep subagents distinct', async t => {
+  const { script } = require('./harness/background.cjs')
+  const f = await fixture(t)
+  const cases = [
+    [script, 'just site'],
+    ['just site --token private', 'just site'],
+    ['set -e\ncat <<EOF\nexec just private\nEOF', 'Shell'],
+    ['private', 'Shell'],
+    ['echo private', 'Shell'],
+    [undefined, 'Shell']
+  ]
+  const work = cases.map(([title], i) => ({
+    id: String(i), kind: 'AGENT_HOST_BACKGROUND_WORK_KIND_SHELL',
+    state: 'AGENT_HOST_BACKGROUND_WORK_STATE_RUNNING', hasAbort: true,
+    metadata: { title, cwd: 'private', command: 'private', toolCallId: 'private' }
+  }))
+  work.push({ ...work[0], id: 'agent', kind: 'AGENT_HOST_BACKGROUND_WORK_KIND_SUBAGENT' })
+  f.handlers.WatchSessionBackgroundWork = () => ({ snapshot: { work } })
+  const a = await f.open(2)
+  const latest = () => a.frames.find(m => m.method === '_session/background')
+  await a.wait(latest)
+  const tasks = latest().params.tasks
+  assert.deepEqual(tasks.map(task => task.title), [...cases.map(([, title]) => title), 'Subagent'])
+  assert.ok(!JSON.stringify(tasks).includes('private'))
+})

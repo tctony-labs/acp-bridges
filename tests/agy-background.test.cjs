@@ -85,3 +85,49 @@ test('reattach restores background work without a new prompt or progress text', 
   assert.deepEqual((await a.readUntil(background)).msg.params.tasks, [])
   assert.ok(!server.calls.some(c => c.method === 'SendUserCascadeMessage'))
 })
+
+test('prefer native task titles, summarize commands only for unnamed or generic tasks', async t => {
+  const { script } = require('./harness/background.cjs')
+  const { client, server, home } = await fixture(t)
+  const a = client()
+  await a.handshake()
+  const cases = [
+    ['Preview docs', script, 'Preview docs'],
+    ['Run command', script, 'just site'],
+    ['set', script, 'just site'],
+    ['set -e', script, 'just site'],
+    ['  Review  ', script, 'Review'],
+    ['cdx exec private', '  cdx exec private ', 'cdx'],
+    ['TOKEN=private', 'just site', 'just site'],
+    ['Run cdx exec private', 'cdx exec private', 'cdx'],
+    ['cdx exec private', 'set -e\ncdx exec private\nexec just site', 'just site'],
+    ['Build & preview docs', script, 'Build & preview docs'],
+    ['', 'cdx exec private', 'cdx'],
+    ['  ', script, 'just site'],
+    [script, script, 'just site'],
+    ['cdx exec private', 'cdx exec private', 'cdx'],
+    [undefined, 'set -e\necho private', 'Task'],
+    [undefined, undefined, 'Task']
+  ]
+  const steps = cases.map(([title, commandLine], i) => {
+    const step = command(String(i))
+    step.taskDetails.title = title
+    step.taskDetails.description = 'private'
+    step.runCommand = { commandLine, combinedOutput: { full: 'private' } }
+    return step
+  })
+  const agent = command('agent')
+  agent.type = 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT'
+  delete agent.runCommand
+  delete agent.taskDetails.title
+  agent.invokeSubagent = { prompt: 'private' }
+  const proposed = command('proposed')
+  proposed.runCommand = { proposedCommandLine: 'just site --token private' }
+  delete proposed.taskDetails.title
+  server.makeConv('saved', { steps: [...steps, agent, proposed] })
+  a.request(3, 'session/resume', { sessionId: 'saved', cwd: home })
+  const tasks = (await read(a, 3)).seen.find(background).params.tasks
+  const titles = cases.map(([, , title]) => title)
+  assert.deepEqual(tasks.map(task => task.title), [...titles, 'Subagent', 'just site'])
+  assert.ok(!JSON.stringify(tasks).includes('private'))
+})
