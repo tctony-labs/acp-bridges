@@ -482,7 +482,16 @@ export class Session {
       if (this.stream.signal.aborted) throw new HostError('Session disconnected')
       if (!sent.turnId) throw new HostError('Message not accepted')
       if (!inject) {
-        this.interactions.policy = policy && { ...policy, turnId: sent.turnId }
+        this.interactions.policy = policy
+      } else if (sent.deliveredAs?.endsWith('_QUEUE')) {
+        try {
+          const queued = await configurePermissions(this.host, sessionId, clientInstanceId,
+            this.extra)
+          if (!this.stream.signal.aborted) this.interactions.policy = queued
+        } catch {
+          this.interactions.policy = undefined
+          console.error('cursor-acp: failed to configure permissions for queued turn')
+        }
       }
       if (steer) {
         const delivery = sent.deliveredAs

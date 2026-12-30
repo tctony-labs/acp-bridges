@@ -307,3 +307,78 @@ test('permission RPC errors are visible, not interpreted as approval or retried'
   assert.equal(answers(f).length, 0)
   assert.doesNotMatch(a.stderr(), /private/)
 })
+
+test('plain exec approval reasons use request_permission, forced reviews stay forms', async t => {
+  const f = await fixture(t)
+  const a = await f.open(2)
+  await a.call('session/prompt', prompt(a.sessionId, 'go'))
+  const items = [
+    execute('delete', { path: '/tmp/outside', reason: 'Outside workspace' }),
+    execute('shell', { command: 'rm /tmp/a', reasons: ['outside workspace'] }),
+    execute('write', { path: '/tmp/blocked', blockReason: 'policy block' }),
+    execute('mcp', { name: 'srv', toolName: 'op', teamControl: { enforced: true } })
+  ]
+  f.interactions(items)
+  await a.wait(() => permissions(a).length === 2 && forms(a).length === 2, 1500)
+  const del = permissions(a).find(r => r.params.subject.toolCall.toolCallId === 'delete')
+  assert.match(del.params.subject.toolCall.title, /Outside workspace/)
+  const sh = permissions(a).find(r => r.params.subject.toolCall.toolCallId === 'shell')
+  assert.ok(sh)
+  assert.deepEqual(forms(a).map(r => r.params.toolCallId).sort(), ['mcp', 'write'])
+})
+
+test('queued and background-woken turns retain session web auto-approval', async t => {
+  const f = await fixture(t)
+  withRules(f)
+  const a = await f.open(2)
+  await a.call('session/prompt', prompt(a.sessionId, 'go'))
+
+  f.handlers.SendAction = () => ({
+    turnId: 'queued', deliveredAs: 'AGENT_HOST_SEND_DELIVERY_QUEUE'
+  })
+  const steered = await a.call('_session/steering', prompt(a.sessionId, 'next'))
+  assert.equal(steered.result.outcome, 'startedNewTurn')
+  assert.equal(f.requests('PushAgentHostSessionPermissions').length, 2)
+
+  f.settle('turn')
+  f.event({ turnStarted: { turnId: 'queued' } })
+  f.interactions([{ ...search(1), turnId: 'queued' }])
+  await a.wait(() => answers(f).length === 1, 1500)
+  assert.ok(answers(f)[0].interactionResponse.webSearchRequestResponse.approved)
+  f.interactions([])
+  f.settle('queued')
+
+  f.event({ turnStarted: { turnId: 'bg' } })
+  f.interactions([{ ...fetchPage(2), turnId: 'bg' }])
+  await a.wait(() => answers(f).length === 2, 1500)
+  assert.ok(answers(f)[1].interactionResponse.webFetchRequestResponse.approved)
+  assert.equal(permissions(a).length + forms(a).length, 0)
+  f.interactions([])
+
+  fs.writeFileSync(f.config, '[ui]\npermission_mode = "ask"')
+  f.handlers.SendAction = () => ({
+    turnId: 'queued-ask', deliveredAs: 'AGENT_HOST_SEND_DELIVERY_QUEUE'
+  })
+  assert.equal((await a.call('_session/steering', prompt(a.sessionId, 'ask'))).result.outcome,
+    'startedNewTurn')
+  f.settle('bg')
+  f.event({ turnStarted: { turnId: 'queued-ask' } })
+  f.interactions([{ ...search(3), turnId: 'queued-ask' }])
+  await a.wait(() => permissions(a).length === 1, 1500)
+  assert.equal(answers(f).length, 2)
+  assert.equal(forms(a).length, 0)
+  f.interactions([])
+  await a.wait(() => a.frames.some(m => m.method === '$/cancel_request'), 1500)
+
+  f.handlers.PushAgentHostSessionPermissions = () => ({ code: 'unavailable' })
+  f.handlers.SendAction = () => ({
+    turnId: 'queued-err', deliveredAs: 'AGENT_HOST_SEND_DELIVERY_QUEUE'
+  })
+  assert.equal((await a.call('_session/steering', prompt(a.sessionId, 'err'))).result.outcome,
+    'startedNewTurn')
+  f.settle('queued-ask')
+  f.event({ turnStarted: { turnId: 'queued-err' } })
+  f.interactions([{ ...search(4), turnId: 'queued-err' }])
+  await a.wait(() => forms(a).length === 1, 1500)
+  assert.equal(answers(f).length, 2)
+})

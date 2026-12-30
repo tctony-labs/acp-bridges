@@ -47,7 +47,7 @@ function execution(request: Wire, interactionId: string): Approval | undefined {
   const reason = data.hookAsk?.reason || data.smartModeApprovalReason || data.reason
   const confirm = !!(data.hookAsk || data.teamControl || data.smartModeApprovalRequestId ||
     data.smartModeApprovalReason || data.smartModeClassifierBlockReason || data.blockReason ||
-    data.reasons?.length || request.hookToolName || data.reason)
+    request.hookToolName)
   return {
     toolCallId: toolCallId || interactionId, kind, rawInput: data, confirm,
     title: reason ? title + '\n' + reason : title,

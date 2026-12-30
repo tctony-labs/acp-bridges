@@ -111,7 +111,7 @@ type Pending = {
 export class Interactions {
   private active = new Map<string, Pending>()
   private blocked = false
-  policy?: { turnId: string; full: boolean; locked: boolean; accepted: boolean }
+  policy?: { full: boolean; locked: boolean; accepted: boolean }
   private rules?: ReturnType<typeof webRules>
 
   constructor(private client: Connection, private host: Host, private sessionId: string,
@@ -146,7 +146,6 @@ export class Interactions {
   }
 
   finish(turnId: string) {
-    if (this.policy?.turnId === turnId) this.policy = undefined
     this.rules = undefined
     for (const [id, entry] of this.active) {
       if (!entry.item.turnId || entry.item.turnId === turnId) this.withdraw(id, entry)
@@ -185,8 +184,8 @@ export class Interactions {
   }
 
   private async web(entry: Pending, card: Approval) {
-    const { turnId, interactionId, interactionQuery } = entry.item
-    const policy = this.policy?.turnId === turnId ? this.policy : undefined
+    const { interactionId, interactionQuery } = entry.item
+    const policy = this.policy
     let decision
     try {
       this.rules ??= webRules(this.host, this.cwd, this.roots)
