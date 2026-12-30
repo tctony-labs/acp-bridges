@@ -36,23 +36,27 @@ export function leaderPid() {
 }
 
 export class HostError extends Error {
-  constructor(message: string, readonly code = -32000) {
+  constructor(message: string, readonly code = -32000, readonly upstreamMessage?: string) {
     super(message)
   }
 }
 
+export function errorText(value: unknown) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 function rpcError(method: string, error: Wire) {
-  if (/active writer|another process/.test(error.message)) {
-    return new HostError('Session open in another agent-host. Reconnect to that daemon.')
-  }
-  if (error.code === 'unauthenticated' || /access token|signed out/i.test(error.message)) {
+  const message = errorText(error.message)
+  if (error.code === 'unauthenticated' || /access token|signed out/i.test(message)) {
     return new HostError('Sign in with cursor-agent login and retry', -32002)
   }
   if (method === 'ShutdownDaemon' && error.code === 'failed_precondition') {
     return new HostError('agent-host refused shutdown. Check running tasks and pending questions')
   }
   const code = /^[a-z_]{1,30}$/.test(error.code) ? error.code : 'failed'
-  return new HostError('agent-host ' + method + ' ' + code)
+  // Keep raw authentication errors out of ACP and all upstream text out of CLI logs.
+  const sensitive = method === 'UpdateDaemonAuth' || method === 'SignInMcpServer'
+  return new HostError('agent-host ' + method + ' ' + code, -32000, sensitive ? undefined : message)
 }
 
 async function dial(socket: string) {

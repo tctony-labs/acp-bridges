@@ -7,7 +7,7 @@ import { Account, configurePermissions } from './account'
 import { Commands } from './commands'
 import { chunk, input, tool, userUpdates } from './content'
 import { historyTurns } from './history'
-import { Host, HostError, type Wire } from './host'
+import { errorText, Host, HostError, type Wire } from './host'
 import { Interactions } from './interactions'
 import { login } from './mcp'
 import { Models } from './models'
@@ -16,6 +16,14 @@ type Pending = { turnId?: string; finish: (response: Response) => void }
 type Steer = { turnId: string; finish: (response: Response) => void; nextTurn?: boolean }
 const required = { result: { outcome: 'promptRequired' } }
 const missed = { result: { outcome: 'failed' } }
+
+function turnError(end: Wire) {
+  const title = errorText(end.error?.title)
+  const detail = errorText(end.error?.detail)
+  if (title && detail && title !== detail) return title + '\n' + detail
+  return title || detail || errorText(end.error?.message) || errorText(end.detail) ||
+    'agent-host turn failed: unknown error'
+}
 
 function usage(value?: Wire) {
   if (value?.inputTokens == null || value.outputTokens == null) return {}
@@ -265,19 +273,24 @@ export class Session {
     const end = event.turnSettled
     if (!end || (end.turnId !== this.running && end.turnId !== this.local?.turnId)) return
     const cancelled = end.outcome?.endsWith('_INTERRUPTED')
-    const failed = end.outcome?.endsWith('_FAILED')
+    const error = end.outcome?.endsWith('_FAILED') ? this.account.redact(turnError(end)) : undefined
     if (this.compactionId) this.compaction(cancelled ? 'interrupted' : 'failed')
 
     const result = { stopReason: cancelled ? 'cancelled' : 'end_turn',
       ...usage(end.usage ?? this.turnUsage) }
+    if (error) {
+      console.error('cursor-acp: agent-host turn failed')
+      // Only a local v1 prompt still has a pending response for this error.
+      if (this.local?.turnId !== end.turnId) {
+        this.emit(chunk('agent_message_chunk', error, randomUUID()))
+      }
+    }
     if (end.turnId === this.running) this.running = undefined
     this.interactions.finish(end.turnId)
-    if (failed) console.error('cursor-acp: agent-host turn failed')
     if (this.v2) {
-      if (failed) this.update(chunk('agent_message_chunk', 'agent-host turn failed'))
       this.state(result)
     } else if (this.local?.turnId === end.turnId) {
-      this.local?.finish(failed ? failure(-32000, 'agent-host turn failed') : { result })
+      this.local?.finish(error ? failure(-32000, error) : { result })
       this.local = undefined
     } else {
       this.push.append([], false)

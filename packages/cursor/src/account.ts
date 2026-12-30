@@ -38,6 +38,11 @@ export class Account {
     this.installed = undefined
   }
 
+  redact(message: string) {
+    const key = this.installed?.key
+    return key ? message.replaceAll(key, '[redacted]') : message
+  }
+
   async authenticate() {
     const account = login()
     await this.host.ready()

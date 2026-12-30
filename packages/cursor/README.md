@@ -94,6 +94,7 @@ Grok Build 2.0.25 在 `${GROK_HOME:-$HOME/.grok}/agent-host/` 下用 `remote-con
 - 模型、推理、快速模式和 `context` 选项取自服务的模型目录。模型没有相应参数时会省略该选项。`usage_update` 的 `used` 和 `size` 表示当前上下文用量和上限。回合结束时另行汇报服务提供的 Token 明细。
 - 自动压缩和 `/compact` 的进度在工具活动中显示。压缩结束后更新同一条活动，不展示摘要内容。上下文用量随服务的快照刷新。
 - 支持文本、内嵌资源和 PNG、JPEG、WebP、GIF 图片。运行中用 `_session/steering` 追加图文。使用 `session/cancel` 中断任务。
+- 回合失败时显示上游的错误标题和详情。两者都为空时，依次尝试错误消息和回合详情，仍无内容才显示 `agent-host turn failed: unknown error`。普通 RPC 请求失败时显示上游消息。认证请求的原始错误不会转发，当前账号的访问令牌会被遮盖。
 - 追加消息收到投递确认后才返回 `injected`。如果消息错过当前回合（`queuedForNextTurn`），适配器会等原回合正常结束后返回 `promptRequired`，Agent Shell 随即自动发起下一轮。其他客户端需要自行按普通消息发送一次。若 Cursor 已为消息创建新回合，适配器返回 `startedNewTurn`，客户端无需重发。
 - v2 的 `session/prompt` 支持 `idempotencyKey`。恢复会话时，适配器从服务快照的近期消息 ID 和本次回放的历史中识别已发送的请求。早于快照且没有回放的消息、两个客户端同时首次发送的请求均无法保证去重。
 - 通过 `session/push` 或 v2 更新跟随外部回合。连续的文本分片共用消息 ID，工具调用、思考或用户消息之后的回复另起一条，避免总结被追加到前面的进度消息中。

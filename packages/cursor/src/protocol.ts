@@ -267,7 +267,9 @@ export class Adapter {
         default: return failure(-32601, 'Method not found')
       }
     } catch (error) {
-      if (error instanceof HostError) return failure(error.code, error.message)
+      if (error instanceof HostError) {
+        return failure(error.code, this.account.redact(error.upstreamMessage || error.message))
+      }
       return failure(-32000, 'agent-host request failed')
     }
   }
